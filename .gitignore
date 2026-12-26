@@ -1,0 +1,8 @@
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+ios/TeleDrive.xcodeproj/
+build/
+.gradle/
+android/local.properties

@@ -121,6 +121,8 @@ class TdClient(private val context: Context) {
         private set
     var isSettingUpStorage by mutableStateOf(false)
         private set
+    var isSavedMessagesStorage by mutableStateOf(false)
+        private set
 
     private var storageChatId: Long = 0
 
@@ -673,6 +675,10 @@ class TdClient(private val context: Context) {
                 return
             }
             saveStorageChatId(storageChatId)
+            isSavedMessagesStorage = context
+                .getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
+                .getBoolean("storage_is_saved_messages", false)
+            if (isSavedMessagesStorage) storageChatTitle = "Pesan Tersimpan"
             stage = AuthStage.Ready
             loadTopics()
             loadFiles()
@@ -706,7 +712,10 @@ class TdClient(private val context: Context) {
                 if (response !is TdApi.Chat) throw TdException("Grup gagal dibuat.")
                 storageChatId = response.id
                 storageChatTitle = response.title.ifEmpty { "TeleDrive Storage" }
+                isSavedMessagesStorage = false
                 saveStorageChatId(storageChatId)
+                context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
+                    .edit().putBoolean("storage_is_saved_messages", false).apply()
                 ensureStandardTopics()
                 stage = AuthStage.Ready
                 loadStorage()
@@ -732,13 +741,47 @@ class TdClient(private val context: Context) {
                 }
                 storageChatId = candidate.id
                 storageChatTitle = candidate.title
+                isSavedMessagesStorage = false
                 saveStorageChatId(storageChatId)
+                context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
+                    .edit().putBoolean("storage_is_saved_messages", false).apply()
                 ensureStandardTopics()
                 stage = AuthStage.Ready
                 loadStorage()
             } catch (e: Exception) {
                 errorText = "Grup ini tidak bisa dipakai: ${e.message}. " +
                     "Mengaktifkan forum perlu hak owner grup."
+            } finally {
+                isSettingUpStorage = false
+            }
+        }
+    }
+
+    /** Pakai Pesan Tersimpan (Saved Messages) sebagai storage.
+     *  Tidak ada topics di sana; kategori tetap dari tipe file. */
+    fun useSavedMessages() {
+        scope.launch {
+            isSettingUpStorage = true
+            try {
+                val me = send(TdApi.GetMe())
+                if (me !is TdApi.User) throw TdException("Akun tidak terbaca.")
+                val chat = send(TdApi.CreatePrivateChat().apply {
+                    userId = me.id
+                    force = false
+                })
+                if (chat !is TdApi.Chat) {
+                    throw TdException("Pesan Tersimpan tidak terbuka.")
+                }
+                storageChatId = chat.id
+                storageChatTitle = "Pesan Tersimpan"
+                isSavedMessagesStorage = true
+                saveStorageChatId(storageChatId)
+                context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
+                    .edit().putBoolean("storage_is_saved_messages", true).apply()
+                stage = AuthStage.Ready
+                loadStorage()
+            } catch (e: Exception) {
+                errorText = "Gagal memakai Pesan Tersimpan: ${e.message}"
             } finally {
                 isSettingUpStorage = false
             }
@@ -857,6 +900,11 @@ class TdClient(private val context: Context) {
 
     private suspend fun loadTopics() {
         val result = mutableListOf(DriveTopic(0, "General", true))
+        if (isSavedMessagesStorage) {
+            topics.clear()
+            topics.addAll(result)
+            return
+        }
         try {
             val response = send(TdApi.GetForumTopics().apply {
                 chatId = storageChatId

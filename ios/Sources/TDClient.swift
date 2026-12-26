@@ -22,6 +22,7 @@ final class TDClient: ObservableObject {
     @Published var candidateGroups: [StorageCandidate] = []
     @Published var storageChatTitle = "TeleDrive Storage"
     @Published var isSettingUpStorage = false
+    @Published var isSavedMessagesStorage = false
 
     private(set) var storageChatId: Int64 = 0
     private var clientId: Int32 = 0
@@ -561,6 +562,9 @@ final class TDClient: ObservableObject {
                 return
             }
             UserDefaults.standard.set(storageChatId, forKey: "storage_chat_id")
+            isSavedMessagesStorage =
+                UserDefaults.standard.bool(forKey: "storage_is_saved_messages")
+            if isSavedMessagesStorage { storageChatTitle = "Pesan Tersimpan" }
             stage = .ready
             await loadTopics()
             try await loadFiles()
@@ -589,7 +593,9 @@ final class TDClient: ObservableObject {
             guard chatId != 0 else { throw TDError(message: "Grup gagal dibuat.") }
             storageChatId = chatId
             storageChatTitle = chat.str("title").isEmpty ? "TeleDrive Storage" : chat.str("title")
+            isSavedMessagesStorage = false
             UserDefaults.standard.set(chatId, forKey: "storage_chat_id")
+            UserDefaults.standard.set(false, forKey: "storage_is_saved_messages")
             try await ensureStandardTopics()
             stage = .ready
             await loadStorage()
@@ -614,13 +620,41 @@ final class TDClient: ObservableObject {
             }
             storageChatId = candidate.id
             storageChatTitle = candidate.title
+            isSavedMessagesStorage = false
             UserDefaults.standard.set(candidate.id, forKey: "storage_chat_id")
+            UserDefaults.standard.set(false, forKey: "storage_is_saved_messages")
             try await ensureStandardTopics()
             stage = .ready
             await loadStorage()
         } catch {
             errorText = "Grup ini tidak bisa dipakai: \(error.localizedDescription). "
                 + "Mengaktifkan forum perlu hak owner grup."
+        }
+    }
+
+    /// Pakai Pesan Tersimpan (Saved Messages) sebagai storage.
+    /// Tidak ada topics di sana; kategori tetap dari tipe file.
+    func useSavedMessages() async {
+        isSettingUpStorage = true
+        defer { isSettingUpStorage = false }
+        do {
+            let me = try await request(["@type": "getMe"])
+            let myId = me.int64("id")
+            guard myId != 0 else { throw TDError(message: "Akun tidak terbaca.") }
+            let chat = try await request([
+                "@type": "createPrivateChat", "user_id": myId, "force": false,
+            ])
+            let chatId = chat.int64("id")
+            guard chatId != 0 else { throw TDError(message: "Pesan Tersimpan tidak terbuka.") }
+            storageChatId = chatId
+            storageChatTitle = "Pesan Tersimpan"
+            isSavedMessagesStorage = true
+            UserDefaults.standard.set(chatId, forKey: "storage_chat_id")
+            UserDefaults.standard.set(true, forKey: "storage_is_saved_messages")
+            stage = .ready
+            await loadStorage()
+        } catch {
+            errorText = "Gagal memakai Pesan Tersimpan: \(error.localizedDescription)"
         }
     }
 
@@ -705,6 +739,10 @@ final class TDClient: ObservableObject {
 
     private func loadTopics() async {
         var result: [DriveTopic] = [DriveTopic(id: 0, name: "General", isGeneral: true)]
+        if isSavedMessagesStorage {
+            topics = result
+            return
+        }
         if let response = try? await request([
             "@type": "getForumTopics",
             "chat_id": storageChatId,

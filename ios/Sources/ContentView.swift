@@ -142,6 +142,18 @@ private struct StorageSetupView: View {
                 } footer: {
                     Text("Grup dibuat privat hanya untuk akun ini, lengkap dengan topics standar. File lama tidak ada karena grupnya baru.")
                 }
+                Section {
+                    Button {
+                        Task { await client.useSavedMessages() }
+                    } label: {
+                        Label("Pakai Pesan Tersimpan", systemImage: "bookmark")
+                    }
+                    .disabled(client.isSettingUpStorage)
+                } header: {
+                    Text("Tanpa Grup")
+                } footer: {
+                    Text("File disimpan di Pesan Tersimpan akun ini. Tidak ada topics di sana, kategori tetap dibaca dari tipe file, dan file lain di Pesan Tersimpan ikut tampil.")
+                }
                 Section("Atau Pilih Grup yang Sudah Ada") {
                     if client.candidateGroups.isEmpty {
                         Text("Belum ada grup supergroup yang ditemukan.")

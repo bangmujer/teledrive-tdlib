@@ -456,6 +456,26 @@ private fun StorageSetupScreen(client: TdClient) {
         }
         item {
             Text(
+                "Tanpa Grup",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(top = 12.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { client.useSavedMessages() },
+                enabled = !client.isSettingUpStorage,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Pakai Pesan Tersimpan") }
+            Text(
+                "File disimpan di Pesan Tersimpan akun ini. Tidak ada topics di sana, " +
+                    "kategori tetap dibaca dari tipe file, dan file lain di Pesan " +
+                    "Tersimpan ikut tampil.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        item {
+            Text(
                 "Atau Pilih Grup yang Sudah Ada",
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.padding(top = 12.dp)

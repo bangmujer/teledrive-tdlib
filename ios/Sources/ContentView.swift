@@ -240,10 +240,33 @@ private struct ApiSetupView: View {
     @State private var apiId = ""
     @State private var apiHash = ""
     @State private var showHash = false
+    @State private var showWelcome = true
 
     var body: some View {
-        AuthScaffold(step: "Langkah 1 dari 3", title: "TeleDrive",
-                     subtitle: "Tanpa backend: app ini login langsung ke Telegram. Isi API ID & API Hash dari my.telegram.org. Keduanya tersimpan di Keychain HP ini, tidak dikirim ke server mana pun selain Telegram.") {
+        if showWelcome {
+            AuthScaffold(step: "Selamat datang", title: "Storage Telegram kamu, terorganisir.",
+                         subtitle: "TeleDrive memakai akun Telegram kamu sendiri untuk menyimpan file. Tidak ada akun TeleDrive dan tidak ada server perantara.") {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Akun tetap milik kamu", systemImage: "person.crop.circle.badge.checkmark")
+                        .font(.subheadline.weight(.semibold))
+                    Text("App ini terhubung langsung ke Telegram. Sesi login yang dibuat adalah sesi akun Telegram penuh di HP ini — hanya lanjutkan di perangkat yang kamu percaya, dan aktifkan verifikasi dua langkah Telegram.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Label("Kredensial tersimpan di HP", systemImage: "lock.shield")
+                        .font(.subheadline.weight(.semibold))
+                    Text("API ID, API Hash, dan sesi tersimpan aman di Keychain HP ini dengan database terenkripsi. Tidak ada server TeleDrive yang menerima kredensialmu.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("Sebelum lanjut, siapkan API ID & API Hash dari my.telegram.org.")
+                        .font(.subheadline)
+                    Button("Hubungkan Telegram") { showWelcome = false }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity)
+                    Text("Tidak perlu daftar akun TeleDrive.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        } else {
+        AuthScaffold(step: "Langkah 1 dari 3", title: "Hubungkan akun Telegram",
+                     subtitle: "Telegram mewajibkan API ID & API Hash untuk mengenali aplikasi yang terhubung. Keduanya diterbitkan Telegram, bukan TeleDrive, dan tersimpan di Keychain HP ini.") {
             VStack(spacing: 14) {
                 TextField("API ID (angka)", text: $apiId)
                     .keyboardType(.numberPad)
@@ -270,10 +293,38 @@ private struct ApiSetupView: View {
                 .buttonStyle(.borderedProminent)
                 .frame(maxWidth: .infinity)
                 .disabled(apiId.isEmpty || apiHash.isEmpty)
+                HStack(spacing: 12) {
+                    PasteButton(payloadType: String.self) { strings in
+                        if let value = strings.first {
+                            apiId = value.filter { $0.isNumber }
+                        }
+                    }
+                    .labelStyle(.titleAndIcon)
+                    PasteButton(payloadType: String.self) { strings in
+                        if let value = strings.first {
+                            apiHash = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text("Tombol tempel pertama untuk API ID, kedua untuk API Hash.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                DisclosureGroup("Di mana saya mendapatkan API ID & Hash?") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Buka my.telegram.org, login dengan nomor HP Telegram, masuk menu API development tools, lalu buat aplikasi untuk mendapatkan API ID dan API Hash.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Link("Buka my.telegram.org",
+                             destination: URL(string: "https://my.telegram.org")!)
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6)
+                }
                 Text("Jangan bagikan API Hash ke siapa pun dan jangan commit ke repo.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
         }
     }
 }
@@ -285,7 +336,7 @@ private struct PhoneView: View {
 
     var body: some View {
         AuthScaffold(step: "Langkah 2 dari 3", title: "Login Telegram",
-                     subtitle: "Nomor HP akun Telegram yang punya grup TeleDrive Storage. Kode OTP dikirim Telegram ke aplikasi Telegram kamu.") {
+                     subtitle: "Nomor HP akun Telegram kamu, lengkap dengan kode negara (contoh +62 untuk Indonesia, tanpa angka 0 di depan nomor).") {
             VStack(spacing: 14) {
                 TextField("Nomor HP (+62…)", text: $phone)
                     .keyboardType(.phonePad)
@@ -297,6 +348,8 @@ private struct PhoneView: View {
                 .buttonStyle(.borderedProminent)
                 .frame(maxWidth: .infinity)
                 .disabled(busy || phone.count < 8)
+                Text("Penting: ini menghubungkan akun Telegram kamu. TeleDrive membuat sesi login Telegram penuh di HP ini, bukan akun khusus storage. Kamu bisa memeriksa dan mengakhiri sesi aktif lewat Pengaturan Telegram.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Button("Ganti API ID/Hash") { client.resetApiCredentials() }
                     .font(.footnote)
             }
@@ -316,6 +369,7 @@ private struct CodeView: View {
             VStack(spacing: 14) {
                 TextField("Kode OTP", text: $code)
                     .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.center)
                     .font(.title3.monospaced())
@@ -326,6 +380,8 @@ private struct CodeView: View {
                 .buttonStyle(.borderedProminent)
                 .frame(maxWidth: .infinity)
                 .disabled(busy || code.isEmpty)
+                Text("Kode bisa masuk ke aplikasi Telegram di perangkat lain yang sudah login, bukan selalu lewat SMS.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Text("Jangan berikan kode OTP ini ke siapa pun, termasuk yang mengaku dari Telegram.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -338,13 +394,28 @@ private struct PasswordView: View {
     let hint: String
     @State private var password = ""
     @State private var busy = false
+    @State private var showPassword = false
 
     var body: some View {
         AuthScaffold(step: "Verifikasi dua langkah", title: "Password 2FA",
                      subtitle: hint.isEmpty ? "Akun ini memakai verifikasi dua langkah." : "Petunjuk: \(hint)") {
             VStack(spacing: 14) {
-                SecureField("Password 2FA", text: $password)
-                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    if showPassword {
+                        TextField("Password 2FA", text: $password)
+                    } else {
+                        SecureField("Password 2FA", text: $password)
+                    }
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                    }
+                    .accessibilityLabel(showPassword ? "Sembunyikan password" : "Tampilkan password")
+                }
+                .textFieldStyle(.roundedBorder)
+                Text("Ini password verifikasi dua langkah Telegram, bukan PIN kunci HP. Password tidak disimpan TeleDrive.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Button(busy ? "Memeriksa…" : "Masuk") {
                     busy = true
                     Task { await client.sendPassword(password); busy = false }

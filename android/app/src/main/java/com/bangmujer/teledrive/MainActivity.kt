@@ -295,11 +295,49 @@ private fun ApiSetupScreen(client: TdClient) {
     var apiId by remember { mutableStateOf("") }
     var apiHash by remember { mutableStateOf("") }
     var showHash by remember { mutableStateOf(false) }
+    var showWelcome by remember { mutableStateOf(true) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    if (showWelcome) {
+        AuthScaffold(
+            "Selamat datang", "Storage Telegram kamu, terorganisir.",
+            "TeleDrive memakai akun Telegram kamu sendiri untuk menyimpan file. " +
+                "Tidak ada akun TeleDrive dan tidak ada server perantara."
+        ) {
+            Text("Akun tetap milik kamu", fontWeight = FontWeight.SemiBold)
+            Text(
+                "App ini terhubung langsung ke Telegram. Sesi login yang dibuat adalah " +
+                    "sesi akun Telegram penuh di HP ini — hanya lanjutkan di perangkat " +
+                    "yang kamu percaya, dan aktifkan verifikasi dua langkah Telegram.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text("Kredensial tersimpan di HP", fontWeight = FontWeight.SemiBold)
+            Text(
+                "API ID, API Hash, dan sesi tersimpan terenkripsi (Android Keystore) " +
+                    "di HP ini dengan database terenkripsi. Tidak ada server TeleDrive " +
+                    "yang menerima kredensialmu.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text("Sebelum lanjut, siapkan API ID & API Hash dari my.telegram.org.")
+            Button(
+                onClick = { showWelcome = false },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Hubungkan Telegram") }
+            Text(
+                "Tidak perlu daftar akun TeleDrive.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        return
+    }
     AuthScaffold(
-        "Langkah 1 dari 3", "TeleDrive",
-        "Tanpa backend: app ini login langsung ke Telegram. Isi API ID & API Hash dari " +
-            "my.telegram.org. Keduanya tersimpan terenkripsi (Android Keystore) di HP ini, " +
-            "tidak dikirim ke server mana pun selain Telegram."
+        "Langkah 1 dari 3", "Hubungkan akun Telegram",
+        "Telegram mewajibkan API ID & API Hash untuk mengenali aplikasi yang terhubung. " +
+            "Keduanya diterbitkan Telegram, bukan TeleDrive, dan tersimpan terenkripsi " +
+            "(Android Keystore) di HP ini."
     ) {
         OutlinedTextField(
             value = apiId, onValueChange = { apiId = it },
@@ -322,11 +360,36 @@ private fun ApiSetupScreen(client: TdClient) {
             },
             singleLine = true, modifier = Modifier.fillMaxWidth()
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = {
+                clipboard.getText()?.text?.let { apiId = it.filter { ch -> ch.isDigit() } }
+            }) { Text("Tempel API ID") }
+            OutlinedButton(onClick = {
+                clipboard.getText()?.text?.let { apiHash = it.trim() }
+            }) { Text("Tempel API Hash") }
+        }
         Button(
             onClick = { client.saveApiCredentials(apiId, apiHash) },
             enabled = apiId.isNotEmpty() && apiHash.isNotEmpty(),
             modifier = Modifier.fillMaxWidth()
         ) { Text("Simpan & Lanjut") }
+        Text(
+            "Di mana saya mendapatkan API ID & Hash? Buka my.telegram.org, login dengan " +
+                "nomor HP Telegram, masuk menu API development tools, lalu buat aplikasi.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton(
+            onClick = {
+                context.startActivity(
+                    android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://my.telegram.org")
+                    )
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Buka my.telegram.org") }
         Text(
             "Jangan bagikan API Hash ke siapa pun dan jangan commit ke repo.",
             style = MaterialTheme.typography.bodySmall,
@@ -340,8 +403,8 @@ private fun PhoneScreen(client: TdClient) {
     var phone by remember { mutableStateOf("+62") }
     AuthScaffold(
         "Langkah 2 dari 3", "Login Telegram",
-        "Nomor HP akun Telegram yang punya grup TeleDrive Storage. " +
-            "Kode OTP dikirim Telegram ke aplikasi Telegram kamu."
+        "Nomor HP akun Telegram kamu, lengkap dengan kode negara " +
+            "(contoh +62 untuk Indonesia, tanpa angka 0 di depan nomor)."
     ) {
         OutlinedTextField(
             value = phone, onValueChange = { phone = it },
@@ -354,6 +417,13 @@ private fun PhoneScreen(client: TdClient) {
             enabled = phone.length >= 8,
             modifier = Modifier.fillMaxWidth()
         ) { Text("Kirim Kode") }
+        Text(
+            "Penting: ini menghubungkan akun Telegram kamu. TeleDrive membuat sesi " +
+                "login Telegram penuh di HP ini, bukan akun khusus storage. Kamu bisa " +
+                "memeriksa dan mengakhiri sesi aktif lewat Pengaturan Telegram.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         TextButton(onClick = { client.resetApiCredentials() }) {
             Text("Ganti API ID/Hash")
         }
@@ -380,6 +450,12 @@ private fun CodeScreen(client: TdClient, hint: String) {
             modifier = Modifier.fillMaxWidth()
         ) { Text("Masuk") }
         Text(
+            "Kode bisa masuk ke aplikasi Telegram di perangkat lain yang sudah login, " +
+                "bukan selalu lewat SMS.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
             "Jangan berikan kode OTP ini ke siapa pun, termasuk yang mengaku dari Telegram.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -390,6 +466,7 @@ private fun CodeScreen(client: TdClient, hint: String) {
 @Composable
 private fun PasswordScreen(client: TdClient, hint: String) {
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     AuthScaffold(
         "Verifikasi dua langkah", "Password 2FA",
         if (hint.isEmpty()) "Akun ini memakai verifikasi dua langkah."
@@ -398,8 +475,24 @@ private fun PasswordScreen(client: TdClient, hint: String) {
         OutlinedTextField(
             value = password, onValueChange = { password = it },
             label = { Text("Password 2FA") },
-            visualTransformation = PasswordVisualTransformation(),
+            visualTransformation = if (showPassword) VisualTransformation.None
+                else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        if (showPassword) Icons.Filled.VisibilityOff
+                        else Icons.Filled.Visibility,
+                        contentDescription = if (showPassword) "Sembunyikan" else "Tampilkan"
+                    )
+                }
+            },
             singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            "Ini password verifikasi dua langkah Telegram, bukan PIN kunci HP. " +
+                "Password tidak disimpan TeleDrive.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Button(
             onClick = { client.sendPassword(password) },

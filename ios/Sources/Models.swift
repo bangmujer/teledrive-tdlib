@@ -107,3 +107,28 @@ func categoryFor(name: String, mimeType: String, contentType: String) -> DriveCa
     }
     return .other
 }
+
+
+// MARK: - Transfer
+
+struct TransferItem: Identifiable, Hashable {
+    enum Kind: String { case upload = "Upload", download = "Download" }
+    enum State: String {
+        case queued = "Mengantre"
+        case running = "Berjalan"
+        case done = "Selesai"
+        case failed = "Gagal"
+        case cancelled = "Dibatalkan"
+    }
+    let id: UUID
+    let kind: Kind
+    let name: String
+    let size: Int64
+    var state: State
+    var progress: Double?
+    var detail: String
+
+    var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+}

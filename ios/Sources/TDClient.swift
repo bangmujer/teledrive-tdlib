@@ -12,6 +12,9 @@ final class TDClient: ObservableObject {
     @Published var isLoadingFiles = false
     @Published var statusText = ""
     @Published var errorText: String?
+    @Published var transfers: [TransferItem] = []
+    @Published var connectionText = "Menghubungkan…"
+    @Published var isConnected = false
 
     private(set) var storageChatId: Int64 = 0
     private var clientId: Int32 = 0
@@ -19,12 +22,13 @@ final class TDClient: ObservableObject {
     private var receiveThread: Thread?
     private var started = false
 
-    // API ID/Hash disimpan lokal di HP saja, tidak pernah masuk repo.
-    private var apiId: Int { UserDefaults.standard.integer(forKey: "td_api_id") }
-    private var apiHash: String { UserDefaults.standard.string(forKey: "td_api_hash") ?? "" }
+    // API ID/Hash disimpan di Keychain HP ini saja, tidak pernah masuk repo.
+    private var apiId: Int { Int(SecureStore.get("td_api_id") ?? "") ?? 0 }
+    private var apiHash: String { SecureStore.get("td_api_hash") ?? "" }
     var hasApiCredentials: Bool { apiId > 0 && !apiHash.isEmpty }
 
     init() {
+        migrateCredentialsFromDefaults()
         if hasApiCredentials {
             stage = .starting
             start()
@@ -38,17 +42,37 @@ final class TDClient: ObservableObject {
             errorText = "API ID harus angka dan API Hash tidak boleh kosong."
             return
         }
-        UserDefaults.standard.set(value, forKey: "td_api_id")
-        UserDefaults.standard.set(trimmedHash, forKey: "td_api_hash")
+        SecureStore.set(String(value), forKey: "td_api_id")
+        SecureStore.set(trimmedHash, forKey: "td_api_hash")
         errorText = nil
         stage = .starting
         start()
     }
 
     func resetApiCredentials() {
+        SecureStore.remove("td_api_id")
+        SecureStore.remove("td_api_hash")
+        stage = .needsApiCredentials
+    }
+
+    /// Versi awal menyimpan kredensial di UserDefaults; pindahkan ke
+    /// Keychain sekali lalu hapus salinan lamanya.
+    private func migrateCredentialsFromDefaults() {
+        let oldId = UserDefaults.standard.integer(forKey: "td_api_id")
+        let oldHash = UserDefaults.standard.string(forKey: "td_api_hash") ?? ""
+        if oldId > 0, !oldHash.isEmpty, SecureStore.get("td_api_hash") == nil {
+            SecureStore.set(String(oldId), forKey: "td_api_id")
+            SecureStore.set(oldHash, forKey: "td_api_hash")
+        }
         UserDefaults.standard.removeObject(forKey: "td_api_id")
         UserDefaults.standard.removeObject(forKey: "td_api_hash")
-        stage = .needsApiCredentials
+    }
+
+    /// Mulai ulang client setelah sesi ditutup (mis. habis logout).
+    func restart() {
+        guard stage == .closed else { return }
+        stage = hasApiCredentials ? .starting : .needsApiCredentials
+        if hasApiCredentials { start() }
     }
 
     // MARK: - Lifecycle
@@ -59,6 +83,9 @@ final class TDClient: ObservableObject {
         // Verbosity log rendah supaya tidak membanjiri console.
         _ = td_execute(#"{"@type":"setLogVerbosityLevel","new_verbosity_level":1}"#)
         clientId = td_create_client_id()
+        // td_receive tidak boleh dipanggil bersamaan dari dua thread;
+        // thread penerima dibuat sekali dan dipakai ulang setelah restart.
+        guard receiveThread == nil else { return }
         let thread = Thread { [weak self] in
             while true {
                 guard let raw = td_receive(1.0) else { continue }
@@ -101,6 +128,26 @@ final class TDClient: ObservableObject {
                     files.insert(parsed, at: 0)
                 }
             }
+        case "updateConnectionState":
+            if let state = object.obj("state") {
+                switch state.tdType {
+                case "connectionStateReady":
+                    isConnected = true
+                    connectionText = "Terhubung"
+                case "connectionStateConnecting", "connectionStateConnectingToProxy":
+                    isConnected = false
+                    connectionText = "Menghubungkan…"
+                case "connectionStateUpdating":
+                    isConnected = false
+                    connectionText = "Memperbarui…"
+                case "connectionStateWaitingForNetwork":
+                    isConnected = false
+                    connectionText = "Menunggu jaringan"
+                default:
+                    isConnected = false
+                    connectionText = "Tidak terhubung"
+                }
+            }
         case "updateDeleteMessages":
             if object.int64("chat_id") == storageChatId {
                 let ids = (object["message_ids"] as? [NSNumber])?.map { $0.int64Value } ?? []
@@ -140,13 +187,16 @@ final class TDClient: ObservableObject {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let base = support.appendingPathComponent("tdlib", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: base.path)
         do {
             _ = try await request([
                 "@type": "setTdlibParameters",
                 "use_test_dc": false,
                 "database_directory": base.appendingPathComponent("db").path,
                 "files_directory": base.appendingPathComponent("files").path,
-                "database_encryption_key": "",
+                "database_encryption_key": SecureStore.databaseEncryptionKey(),
                 "use_file_database": true,
                 "use_chat_info_database": true,
                 "use_message_database": true,
@@ -156,7 +206,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.1.0",
+                "application_version": "0.2.0",
             ])
         } catch {
             errorText = error.localizedDescription
@@ -208,8 +258,53 @@ final class TDClient: ObservableObject {
         }
     }
 
-    func logout() async {
+    /// Logout TDLib menghapus sesi + database lokal; file di grup Telegram
+    /// tidak ikut terhapus. API ID/Hash tetap di Keychain kecuali diminta hapus.
+    func logout(removeCredentials: Bool = false) async {
         await run { _ = try await request(["@type": "logOut"]) }
+        files = []
+        topics = []
+        transfers = []
+        storageChatId = 0
+        statusText = ""
+        clearStagingUploads()
+        if removeCredentials {
+            SecureStore.remove("td_api_id")
+            SecureStore.remove("td_api_hash")
+            SecureStore.remove("td_db_key")
+        }
+    }
+
+    /// Bersihkan cache unduhan lewat TDLib + folder staging upload.
+    /// File di Telegram tidak terpengaruh; yang sudah terdownload bisa
+    /// diunduh ulang.
+    func clearCache() async {
+        clearStagingUploads()
+        await run {
+            _ = try await request([
+                "@type": "optimizeStorage",
+                "size": 0,
+                "ttl": 0,
+                "count": 0,
+                "immunity_delay": 0,
+                "file_types": [Any](),
+                "chat_ids": [Any](),
+                "exclude_chat_ids": [Any](),
+                "return_deleted_file_statistics": false,
+                "chat_limit": 0,
+            ])
+            for index in files.indices {
+                files[index].localPath = nil
+                files[index].downloadProgress = nil
+            }
+            statusText = "Cache dibersihkan."
+        }
+    }
+
+    private func clearStagingUploads() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let staging = support.appendingPathComponent("uploads", isDirectory: true)
+        try? FileManager.default.removeItem(at: staging)
     }
 
     private func run(_ work: () async throws -> Void) async {
@@ -380,7 +475,11 @@ final class TDClient: ObservableObject {
     // MARK: - Download / upload / delete
 
     func download(_ file: DriveFile) async {
-        await run {
+        let transferId = UUID()
+        transfers.insert(TransferItem(id: transferId, kind: .download, name: file.name,
+                                      size: file.size, state: .running, progress: 0, detail: ""),
+                         at: 0)
+        do {
             let response = try await request([
                 "@type": "downloadFile",
                 "file_id": file.fileId,
@@ -390,7 +489,35 @@ final class TDClient: ObservableObject {
                 "synchronous": true,
             ])
             applyFileUpdate(response)
+            finishTransfer(transferId, state: .done, detail: "")
+        } catch {
+            finishTransfer(transferId, state: .failed, detail: error.localizedDescription)
+            errorText = error.localizedDescription
         }
+    }
+
+    func cancelDownload(_ file: DriveFile) async {
+        await run {
+            _ = try await request([
+                "@type": "cancelDownloadFile",
+                "file_id": file.fileId,
+                "only_if_pending": false,
+            ])
+            if let index = files.firstIndex(where: { $0.id == file.id }) {
+                files[index].downloadProgress = nil
+            }
+        }
+    }
+
+    private func finishTransfer(_ id: UUID, state: TransferItem.State, detail: String) {
+        guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
+        transfers[index].state = state
+        transfers[index].detail = detail
+        if state == .done { transfers[index].progress = 1 }
+    }
+
+    func clearFinishedTransfers() {
+        transfers.removeAll { $0.state == .done || $0.state == .failed || $0.state == .cancelled }
     }
 
     private func applyFileUpdate(_ file: TDObject) {
@@ -402,11 +529,43 @@ final class TDClient: ObservableObject {
             files[index].downloadProgress = nil
         } else if local?.bool("is_downloading_active") == true, files[index].size > 0 {
             let done = Double(local?.int64("downloaded_size") ?? 0)
-            files[index].downloadProgress = min(done / Double(files[index].size), 1)
+            let progress = min(done / Double(files[index].size), 1)
+            files[index].downloadProgress = progress
+            if let tIndex = transfers.firstIndex(where: {
+                $0.kind == .download && $0.state == .running && $0.name == files[index].name
+            }) {
+                transfers[tIndex].progress = progress
+            }
+        }
+    }
+
+    /// Antrean upload: satu per satu supaya tidak kena flood wait.
+    func enqueueUploads(_ urls: [URL], topic: DriveTopic?) async {
+        for url in urls {
+            await upload(fileURL: url, topic: topic)
         }
     }
 
     func upload(fileURL: URL, topic: DriveTopic?) async {
+        let transferId = UUID()
+        let accessedSize = fileURL.startAccessingSecurityScopedResource()
+        let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if accessedSize { fileURL.stopAccessingSecurityScopedResource() }
+        transfers.insert(TransferItem(id: transferId, kind: .upload,
+                                      name: fileURL.lastPathComponent,
+                                      size: Int64(fileSize), state: .running,
+                                      progress: nil, detail: ""), at: 0)
+        // Batas Telegram 2 GB dan file kosong ditolak sebelum dikirim.
+        if fileSize == 0 {
+            finishTransfer(transferId, state: .failed, detail: "File kosong.")
+            errorText = "File kosong tidak bisa diupload."
+            return
+        }
+        if fileSize > 2_000_000_000 {
+            finishTransfer(transferId, state: .failed, detail: "Melebihi batas 2 GB Telegram.")
+            errorText = "File melebihi batas 2 GB Telegram."
+            return
+        }
         let accessed = fileURL.startAccessingSecurityScopedResource()
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
         // Salin ke folder app supaya TDLib bisa membacanya selama upload.
@@ -418,6 +577,7 @@ final class TDClient: ObservableObject {
         do {
             try FileManager.default.copyItem(at: fileURL, to: destination)
         } catch {
+            finishTransfer(transferId, state: .failed, detail: "Gagal menyiapkan file.")
             errorText = "Gagal menyiapkan file: \(error.localizedDescription)"
             return
         }
@@ -437,9 +597,13 @@ final class TDClient: ObservableObject {
         if let topic, !topic.isGeneral {
             payload["topic_id"] = ["@type": "messageTopicForum", "forum_topic_id": topic.id]
         }
-        await run {
+        do {
             _ = try await request(payload)
-            statusText = "Upload terkirim: \(fileURL.lastPathComponent)"
+            finishTransfer(transferId, state: .done, detail: "")
+            statusText = "Upload terkirim."
+        } catch {
+            finishTransfer(transferId, state: .failed, detail: error.localizedDescription)
+            errorText = error.localizedDescription
         }
     }
 
@@ -462,7 +626,13 @@ final class TDClient: ObservableObject {
         case "PHONE_CODE_EXPIRED": return "Kode OTP sudah kedaluwarsa, minta kode baru."
         case "PASSWORD_HASH_INVALID": return "Password 2FA salah."
         case "API_ID_INVALID": return "API ID / API Hash tidak valid. Periksa lagi dari my.telegram.org."
-        default: return message
+        default:
+            // FLOOD_WAIT_<detik>: hormati waktu tunggu Telegram, jangan retry agresif.
+            if message.hasPrefix("FLOOD_WAIT_"),
+               let seconds = Int(message.dropFirst("FLOOD_WAIT_".count)) {
+                return "Telegram membatasi sementara (flood wait). Coba lagi dalam \(seconds) detik."
+            }
+            return message
         }
     }
 }

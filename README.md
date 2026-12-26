@@ -15,10 +15,23 @@ upload/download file besar sampai 2 GB.
 
 1. Ambil **API ID** dan **API Hash** dari [my.telegram.org](https://my.telegram.org)
    (API development tools).
-2. Isi di layar setup pertama kali di app. Nilai itu tersimpan hanya di HP,
-   tidak pernah masuk repo ini.
+2. Isi di layar setup pertama kali di app. Nilai itu tersimpan di Keychain
+   HP ini, tidak pernah masuk repo ini.
 3. Login dengan nomor HP + kode OTP (+ password 2FA bila aktif).
-   Session TDLib tersimpan lokal, sekali login saja.
+   Session TDLib tersimpan lokal dengan database terenkripsi
+   (kunci acak di Keychain), sekali login saja.
+
+## Keamanan & UI
+
+- UI native iOS polos (SwiftUI, SF Symbols, mode terang/gelap sistem),
+  tab Beranda / Kategori / Transfer / Pengaturan.
+- API ID/Hash + kunci enkripsi database TDLib di Keychain
+  (`WhenUnlockedThisDeviceOnly`); tidak ada analytics/backend.
+- Kunci aplikasi Face ID/PIN opsional di Pengaturan, penutup privasi
+  di app switcher, logout menghapus sesi + data lokal (file di grup
+  Telegram tetap ada), cache download bisa dibersihkan.
+- Upload antre satu per satu (hindari flood wait), batas 2 GB
+  divalidasi sebelum kirim, flood wait ditampilkan apa adanya.
 
 ## Build iOS
 

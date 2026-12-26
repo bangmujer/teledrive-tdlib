@@ -24,13 +24,14 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSPhotoLibraryUsageDescription: TeleDrive memakai foto yang kamu pilih untuk diupload ke Telegram.
+        NSFaceIDUsageDescription: TeleDrive memakai Face ID untuk kunci aplikasi.
         LSSupportsOpeningDocumentsInPlace: true
         UIFileSharingEnabled: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.teledrive
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGNING_ALLOWED: "NO"

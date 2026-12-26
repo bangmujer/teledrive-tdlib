@@ -419,17 +419,18 @@ private enum class SortMode(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StorageSetupScreen(client: TdClient) {
+    var pendingGroup by remember { mutableStateOf<StorageCandidate?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Text("Siapkan Grup Storage", style = MaterialTheme.typography.titleLarge)
+            Text("Siapkan Storage TeleDrive", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(8.dp))
             Text(
-                "TeleDrive menyimpan file di satu grup Telegram privat dengan topics " +
-                    "Image, Document, Audio, Archive, Video, dan Other. " +
-                    "Akun ini belum punya grupnya.",
+                "TeleDrive menyimpan file langsung di akun Telegram kamu. Pilih " +
+                    "tempat penyimpanannya; file tetap di Telegram, bukan di " +
+                    "server TeleDrive.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -438,9 +439,11 @@ private fun StorageSetupScreen(client: TdClient) {
                 onClick = { client.createStorageGroup() },
                 enabled = !client.isSettingUpStorage,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Buat Grup TeleDrive Storage Otomatis") }
+            ) { Text("Buat Grup Baru — Direkomendasikan") }
             Text(
-                "Grup dibuat privat hanya untuk akun ini, lengkap dengan topics standar.",
+                "Grup privat khusus TeleDrive Storage dengan kategori Image, " +
+                    "Document, Audio, Archive, Video, dan Other disiapkan otomatis. " +
+                    "File terpisah dari chat pribadi.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -486,7 +489,7 @@ private fun StorageSetupScreen(client: TdClient) {
         items(client.candidateGroups, key = { it.id }) { group ->
             ListItem(
                 modifier = Modifier.clickable(enabled = !client.isSettingUpStorage) {
-                    client.selectStorageGroup(group)
+                    pendingGroup = group
                 },
                 headlineContent = { Text(group.title) },
                 supportingContent = {
@@ -504,6 +507,21 @@ private fun StorageSetupScreen(client: TdClient) {
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Coba Cari Lagi") }
         }
+    }
+
+    pendingGroup?.let { group ->
+        ConfirmDialog(
+            "Gunakan grup ini sebagai storage?",
+            "TeleDrive akan memakai ${group.title} untuk menyimpan file, " +
+                "melengkapi topics standar yang belum ada. File yang sudah ada " +
+                "di grup mungkin ikut tampil.",
+            "Gunakan Grup Ini",
+            onConfirm = {
+                client.selectStorageGroup(group)
+                pendingGroup = null
+            },
+            onDismiss = { pendingGroup = null }
+        )
     }
 }
 
@@ -1433,6 +1451,17 @@ private fun SettingsScreen(client: TdClient) {
         Text("Akun & Drive", style = MaterialTheme.typography.titleSmall)
         SettingRow("Status", client.connectionText)
         SettingRow("Grup", client.storageChatTitle)
+        SettingRow(
+            "Jenis storage",
+            if (client.isSavedMessagesStorage) "Pesan Tersimpan" else "Grup privat · Forum"
+        )
+        if (client.storageWarning.isNotEmpty()) {
+            Text(
+                client.storageWarning,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
         SettingRow("Jumlah file", "${client.files.size}")
         SettingRow("Total ukuran", sizeText(totalSize))
         OutlinedButton(onClick = { client.refresh() }, modifier = Modifier.fillMaxWidth()) {
@@ -1443,7 +1472,7 @@ private fun SettingsScreen(client: TdClient) {
         OutlinedButton(
             onClick = { client.changeStorageGroup() },
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Ganti Grup Storage") }
+        ) { Text("Ganti Grup Storage (file lama tidak ikut pindah)") }
         Spacer(Modifier.height(12.dp))
         Text("Keamanan", style = MaterialTheme.typography.titleSmall)
         Row(verticalAlignment = Alignment.CenterVertically) {

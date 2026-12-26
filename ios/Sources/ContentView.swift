@@ -114,21 +114,22 @@ private struct AppMark: View {
 /// privat + topics standar otomatis, atau pilih grup yang sudah ada.
 private struct StorageSetupView: View {
     @EnvironmentObject private var client: TDClient
+    @State private var pendingGroup: StorageCandidate?
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Siapkan Grup Storage").font(.headline)
-                        Text("TeleDrive menyimpan file di satu grup Telegram privat dengan topics Image, Document, Audio, Archive, Video, dan Other. Akun ini belum punya grupnya.")
+                        Text("Siapkan Storage TeleDrive").font(.headline)
+                        Text("TeleDrive menyimpan file langsung di akun Telegram kamu. Pilih tempat penyimpanannya; file tetap di Telegram, bukan di server TeleDrive.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 4)
                     Button {
                         Task { await client.createStorageGroup() }
                     } label: {
-                        Label("Buat Grup TeleDrive Storage Otomatis",
+                        Label("Buat Grup Baru — Direkomendasikan",
                               systemImage: "folder.badge.plus")
                     }
                     .disabled(client.isSettingUpStorage)
@@ -140,7 +141,7 @@ private struct StorageSetupView: View {
                         }
                     }
                 } footer: {
-                    Text("Grup dibuat privat hanya untuk akun ini, lengkap dengan topics standar. File lama tidak ada karena grupnya baru.")
+                    Text("Grup privat khusus TeleDrive Storage dengan kategori Image, Document, Audio, Archive, Video, dan Other disiapkan otomatis. File terpisah dari chat pribadi.")
                 }
                 Section {
                     Button {
@@ -158,7 +159,7 @@ private struct StorageSetupView: View {
                 Section("Atau Pilih Grup Milik Sendiri") {
                     ForEach(client.candidateGroups) { group in
                         Button {
-                            Task { await client.selectStorageGroup(group) }
+                            pendingGroup = group
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -186,6 +187,21 @@ private struct StorageSetupView: View {
                 }
             }
             .navigationTitle("TeleDrive")
+            .confirmationDialog("Gunakan grup ini sebagai storage?",
+                                isPresented: Binding(
+                                    get: { pendingGroup != nil },
+                                    set: { if !$0 { pendingGroup = nil } }),
+                                titleVisibility: .visible) {
+                Button("Gunakan Grup Ini") {
+                    if let pendingGroup {
+                        Task { await client.selectStorageGroup(pendingGroup) }
+                    }
+                    pendingGroup = nil
+                }
+                Button("Kembali", role: .cancel) { pendingGroup = nil }
+            } message: {
+                Text("TeleDrive akan memakai \(pendingGroup?.title ?? "grup ini") untuk menyimpan file, melengkapi topics standar yang belum ada. File yang sudah ada di grup mungkin ikut tampil.")
+            }
         }
     }
 }
@@ -1100,6 +1116,13 @@ private struct SettingsView: View {
                 Section("Akun & Drive") {
                     LabeledContent("Status", value: client.connectionText)
                     LabeledContent("Grup", value: client.storageChatTitle)
+                    LabeledContent("Jenis storage",
+                                   value: client.isSavedMessagesStorage
+                                       ? "Pesan Tersimpan" : "Grup privat · Forum")
+                    if !client.storageWarning.isEmpty {
+                        Text(client.storageWarning)
+                            .font(.subheadline).foregroundStyle(.orange)
+                    }
                     LabeledContent("Jumlah file", value: "\(client.files.count)")
                     LabeledContent("Total ukuran",
                                    value: ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file))
@@ -1111,7 +1134,7 @@ private struct SettingsView: View {
                     Button {
                         Task { await client.changeStorageGroup() }
                     } label: {
-                        Label("Ganti Grup Storage", systemImage: "folder.badge.gearshape")
+                        Label("Ganti Grup Storage (file lama tidak ikut pindah)", systemImage: "folder.badge.gearshape")
                     }
                 }
                 Section {

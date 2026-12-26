@@ -23,6 +23,8 @@ final class TDClient: ObservableObject {
     @Published var storageChatTitle = "TeleDrive Storage"
     @Published var isSettingUpStorage = false
     @Published var isSavedMessagesStorage = false
+    @Published var storageWarning = ""
+    private var myUserId: Int64 = 0
 
     private(set) var storageChatId: Int64 = 0
     private var clientId: Int32 = 0
@@ -566,12 +568,27 @@ final class TDClient: ObservableObject {
                 UserDefaults.standard.bool(forKey: "storage_is_saved_messages")
             if isSavedMessagesStorage { storageChatTitle = "Pesan Tersimpan" }
             stage = .ready
+            if !isSavedMessagesStorage {
+                // Topic standar yang terhapus dibuat ulang (kosong);
+                // file lama di topic lama tidak ikut berpindah.
+                try? await ensureStandardTopics()
+                await checkStoragePrivacy()
+            }
             await loadTopics()
             try await loadFiles()
             statusText = ""
         } catch {
             errorText = error.localizedDescription
             statusText = ""
+        }
+    }
+
+    private func rememberStorageOwner() async {
+        if myUserId == 0, let me = try? await request(["@type": "getMe"]) {
+            myUserId = me.int64("id")
+        }
+        if myUserId != 0 {
+            UserDefaults.standard.set(myUserId, forKey: "storage_owner_user_id")
         }
     }
 
@@ -596,6 +613,7 @@ final class TDClient: ObservableObject {
             isSavedMessagesStorage = false
             UserDefaults.standard.set(chatId, forKey: "storage_chat_id")
             UserDefaults.standard.set(false, forKey: "storage_is_saved_messages")
+            await rememberStorageOwner()
             try await ensureStandardTopics()
             stage = .ready
             await loadStorage()
@@ -623,6 +641,7 @@ final class TDClient: ObservableObject {
             isSavedMessagesStorage = false
             UserDefaults.standard.set(candidate.id, forKey: "storage_chat_id")
             UserDefaults.standard.set(false, forKey: "storage_is_saved_messages")
+            await rememberStorageOwner()
             try await ensureStandardTopics()
             stage = .ready
             await loadStorage()
@@ -651,6 +670,7 @@ final class TDClient: ObservableObject {
             isSavedMessagesStorage = true
             UserDefaults.standard.set(chatId, forKey: "storage_chat_id")
             UserDefaults.standard.set(true, forKey: "storage_is_saved_messages")
+            await rememberStorageOwner()
             stage = .ready
             await loadStorage()
         } catch {
@@ -678,6 +698,24 @@ final class TDClient: ObservableObject {
             ])
         }
         await loadTopics()
+    }
+
+    private func checkStoragePrivacy() async {
+        storageWarning = ""
+        guard let chat = try? await request(["@type": "getChat", "chat_id": storageChatId]),
+              let type = chat.obj("type"),
+              type.str("@type") == "chatTypeSupergroup",
+              let supergroup = try? await request([
+                  "@type": "getSupergroup",
+                  "supergroup_id": type.int64("supergroup_id"),
+              ])
+        else { return }
+        let usernames = supergroup.obj("usernames")
+        let active = (usernames?["active_usernames"] as? [String]) ?? []
+        if !active.isEmpty {
+            storageWarning = "Grup storage ini publik (@\(active[0])). "
+                + "Disarankan pakai grup privat untuk file pribadi."
+        }
     }
 
     func loadCandidateGroups() async {
@@ -717,6 +755,16 @@ final class TDClient: ObservableObject {
     private func findStorageChat() async throws -> Int64 {
         // Grup pilihan pengguna yang tersimpan menang, apa pun namanya.
         let savedId = Int64(UserDefaults.standard.integer(forKey: "storage_chat_id"))
+        let ownerId = Int64(UserDefaults.standard.integer(forKey: "storage_owner_user_id"))
+        if ownerId != 0 {
+            if let me = try? await request(["@type": "getMe"]) {
+                myUserId = me.int64("id")
+            }
+            if myUserId != 0 && myUserId != ownerId {
+                // Akun Telegram berganti: jangan pakai storage akun lama.
+                return 0
+            }
+        }
         if savedId != 0,
            let chat = try? await request(["@type": "getChat", "chat_id": savedId]) {
             if !chat.str("title").isEmpty { storageChatTitle = chat.str("title") }

@@ -123,6 +123,9 @@ class TdClient(private val context: Context) {
         private set
     var isSavedMessagesStorage by mutableStateOf(false)
         private set
+    var storageWarning by mutableStateOf("")
+        private set
+    private var myUserId: Long = 0
 
     private var storageChatId: Long = 0
 
@@ -680,6 +683,14 @@ class TdClient(private val context: Context) {
                 .getBoolean("storage_is_saved_messages", false)
             if (isSavedMessagesStorage) storageChatTitle = "Pesan Tersimpan"
             stage = AuthStage.Ready
+            if (!isSavedMessagesStorage) {
+                try {
+                    ensureStandardTopics()
+                } catch (e: Exception) {
+                    // topic belum bisa dilengkapi, daftar file tetap dimuat
+                }
+                checkStoragePrivacy()
+            }
             loadTopics()
             loadFiles()
             statusText = ""
@@ -694,6 +705,21 @@ class TdClient(private val context: Context) {
     private fun saveStorageChatId(chatId: Long) {
         context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
             .edit().putLong("storage_chat_id", chatId).apply()
+    }
+
+    private suspend fun rememberStorageOwner() {
+        if (myUserId == 0L) {
+            try {
+                val me = send(TdApi.GetMe())
+                if (me is TdApi.User) myUserId = me.id
+            } catch (e: Exception) {
+                // abaikan
+            }
+        }
+        if (myUserId != 0L) {
+            context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
+                .edit().putLong("storage_owner_user_id", myUserId).apply()
+        }
     }
 
     /** Buat grup forum privat baru + topics standar, lalu pakai jadi storage. */
@@ -716,6 +742,7 @@ class TdClient(private val context: Context) {
                 saveStorageChatId(storageChatId)
                 context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
                     .edit().putBoolean("storage_is_saved_messages", false).apply()
+                rememberStorageOwner()
                 ensureStandardTopics()
                 stage = AuthStage.Ready
                 loadStorage()
@@ -745,6 +772,7 @@ class TdClient(private val context: Context) {
                 saveStorageChatId(storageChatId)
                 context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
                     .edit().putBoolean("storage_is_saved_messages", false).apply()
+                rememberStorageOwner()
                 ensureStandardTopics()
                 stage = AuthStage.Ready
                 loadStorage()
@@ -778,6 +806,7 @@ class TdClient(private val context: Context) {
                 saveStorageChatId(storageChatId)
                 context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
                     .edit().putBoolean("storage_is_saved_messages", true).apply()
+                rememberStorageOwner()
                 stage = AuthStage.Ready
                 loadStorage()
             } catch (e: Exception) {
@@ -810,6 +839,28 @@ class TdClient(private val context: Context) {
             })
         }
         loadTopics()
+    }
+
+    private suspend fun checkStoragePrivacy() {
+        storageWarning = ""
+        try {
+            val chat = send(TdApi.GetChat().apply { chatId = storageChatId })
+            if (chat !is TdApi.Chat) return
+            val type = chat.type
+            if (type !is TdApi.ChatTypeSupergroup) return
+            val supergroup = send(TdApi.GetSupergroup().apply {
+                supergroupId = type.supergroupId
+            })
+            if (supergroup is TdApi.Supergroup) {
+                val active = supergroup.usernames?.activeUsernames
+                if (!active.isNullOrEmpty()) {
+                    storageWarning = "Grup storage ini publik (@${active[0]}). " +
+                        "Disarankan pakai grup privat untuk file pribadi."
+                }
+            }
+        } catch (e: Exception) {
+            // abaikan
+        }
     }
 
     suspend fun loadCandidateGroups() {
@@ -866,8 +917,21 @@ class TdClient(private val context: Context) {
 
     private suspend fun findStorageChat(): Long {
         // Grup pilihan pengguna yang tersimpan menang, apa pun namanya.
-        val savedId = context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
-            .getLong("storage_chat_id", 0)
+        val prefs = context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
+        val savedId = prefs.getLong("storage_chat_id", 0)
+        val ownerId = prefs.getLong("storage_owner_user_id", 0)
+        if (ownerId != 0L) {
+            try {
+                val me = send(TdApi.GetMe())
+                if (me is TdApi.User) myUserId = me.id
+            } catch (e: Exception) {
+                // abaikan
+            }
+            if (myUserId != 0L && myUserId != ownerId) {
+                // Akun Telegram berganti: jangan pakai storage akun lama.
+                return 0
+            }
+        }
         if (savedId != 0L) {
             try {
                 val chat = send(TdApi.GetChat().apply { chatId = savedId })

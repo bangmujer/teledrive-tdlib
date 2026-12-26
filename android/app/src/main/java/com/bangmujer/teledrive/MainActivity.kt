@@ -531,6 +531,7 @@ private fun StorageSetupScreen(client: TdClient) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainTabs(client: TdClient) {
     var tab by remember { mutableStateOf(0) }

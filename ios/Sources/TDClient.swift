@@ -751,7 +751,7 @@ final class TDClient: ObservableObject {
                     ledger["\(fromChatId):\($0.id)"] == nil
                 }
                 for file in chunk {
-                    if let mapped = ledger["\(fromChatId):\($0.id)"] {
+                    if let mapped = ledger["\(fromChatId):\(file.id)"] {
                         idMap[file.id] = mapped
                         done += 1
                     }

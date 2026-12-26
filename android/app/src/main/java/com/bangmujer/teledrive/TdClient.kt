@@ -859,7 +859,7 @@ class TdClient(private val context: Context) {
 
     /** Salin file per kategori ke topic tujuan. Ledger persisten
      *  mencegah salinan ganda; file lama tidak dihapus. */
-    private suspend fun migrate(sourceFiles: List<DriveFile>, fromChatId: Long) {
+    private suspend fun migrate(sourceFiles: List<DriveFile>, sourceChatId: Long) {
         val transfer = TransferItem(
             isUpload = true, name = "Migrasi storage",
             size = sourceFiles.sumOf { it.size }, state = "Berjalan",
@@ -896,9 +896,9 @@ class TdClient(private val context: Context) {
             }
             val sorted = group.sortedBy { it.id }
             for (chunk in sorted.chunked(100)) {
-                val todo = chunk.filter { ledger["$fromChatId:${it.id}"] == null }
+                val todo = chunk.filter { ledger["$sourceChatId:${it.id}"] == null }
                 for (file in chunk) {
-                    val mapped = ledger["$fromChatId:${file.id}"]
+                    val mapped = ledger["$sourceChatId:${file.id}"]
                     if (mapped != null) {
                         idMap[file.id] = mapped
                         done++
@@ -917,7 +917,7 @@ class TdClient(private val context: Context) {
                         } else {
                             null
                         }
-                        fromChatId = fromChatId
+                        fromChatId = sourceChatId
                         messageIds = todo.map { it.id }.toLongArray()
                         sendCopy = true
                         removeCaption = false
@@ -926,7 +926,7 @@ class TdClient(private val context: Context) {
                     todo.forEachIndexed { index, file ->
                         val newId = messages?.getOrNull(index)?.id ?: 0
                         if (newId != 0L) {
-                            ledger["$fromChatId:${file.id}"] = newId
+                            ledger["$sourceChatId:${file.id}"] = newId
                             idMap[file.id] = newId
                             done++
                         } else {

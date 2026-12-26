@@ -1180,12 +1180,45 @@ private struct SettingsView: View {
     @State private var confirmClearCache = false
     @State private var confirmLogout = false
     @State private var confirmWipe = false
+    @State private var confirmDeleteLocal = false
 
     private var totalSize: Int64 { client.files.reduce(0) { $0 + $1.size } }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Profil") {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            Circle().fill(Color.accentColor.opacity(0.15))
+                                .frame(width: 56, height: 56)
+                            Text(client.profileInitials)
+                                .font(.title3.bold()).foregroundStyle(Color.accentColor)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(client.profileName.isEmpty ? "Pengguna Telegram" : client.profileName)
+                                .font(.headline)
+                            Text(client.profileUsername.isEmpty
+                                 ? "Username belum diatur"
+                                 : "@\(client.profileUsername)")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                            Text(client.maskedPhone)
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    LabeledContent("ID Telegram",
+                                   value: client.profileUserId == 0 ? "-" : "\(client.profileUserId)")
+                    LabeledContent("Koneksi", value: client.connectionText)
+                    LabeledContent("Kunci aplikasi", value: appLockEnabled ? "Aktif" : "Nonaktif")
+                    LabeledContent("API ID", value: client.maskedApiId)
+                    LabeledContent("Sesi Telegram aktif",
+                                   value: client.activeSessionCount < 0
+                                       ? "Tidak tersedia"
+                                       : "\(client.activeSessionCount) perangkat")
+                    Text("API Hash tidak pernah ditampilkan. Periksa sesi aktif lewat Pengaturan Telegram.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Akun & Drive") {
                     LabeledContent("Status", value: client.connectionText)
                     LabeledContent("Grup", value: client.storageChatTitle)
@@ -1245,6 +1278,11 @@ private struct SettingsView: View {
                         Label("Keluar & Hapus API ID/Hash", systemImage: "key.slash")
                     }
                 } footer: {
+                    Button(role: .destructive) {
+                        confirmDeleteLocal = true
+                    } label: {
+                        Label("Hapus Data Lokal TeleDrive", systemImage: "trash")
+                    }
                     Text("Keluar menghapus sesi dan data lokal di HP ini. File di grup Telegram tetap ada.")
                 }
                 Section("Kesehatan Storage") {
@@ -1315,6 +1353,15 @@ private struct SettingsView: View {
                     Task { await client.clearCache() }
                 }
                 Button("Batal", role: .cancel) {}
+            }
+            .confirmationDialog("Hapus data lokal TeleDrive?",
+                                isPresented: $confirmDeleteLocal, titleVisibility: .visible) {
+                Button("Hapus Data Lokal", role: .destructive) {
+                    Task { await client.deleteLocalData() }
+                }
+                Button("Batal", role: .cancel) {}
+            } message: {
+                Text("Metadata lokal, antrean transfer, dan cache di HP ini dihapus permanen. File di Telegram, sesi login, dan API ID/Hash tidak terhapus.")
             }
             .confirmationDialog("Keluar dari Telegram di app ini?",
                                 isPresented: $confirmLogout, titleVisibility: .visible) {

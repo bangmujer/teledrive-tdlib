@@ -135,6 +135,79 @@ class TdClient(private val context: Context) {
         private set
     var managedIds by mutableStateOf<Set<Long>>(emptySet())
         private set
+    var profileName by mutableStateOf("")
+        private set
+    var profileUsername by mutableStateOf("")
+        private set
+    var profilePhone by mutableStateOf("")
+        private set
+    var profileUserId by mutableStateOf(0L)
+        private set
+    var activeSessionCount by mutableStateOf(-1)
+        private set
+
+    val maskedPhone: String
+        get() {
+            val digits = profilePhone.filter { it.isDigit() }
+            return when {
+                profilePhone.isEmpty() -> "-"
+                digits.length <= 6 -> "••••"
+                else -> "+${digits.take(2)} •••• •••• ${digits.takeLast(4)}"
+            }
+        }
+    val maskedApiId: String
+        get() {
+            val id = secure.get("api_id") ?: ""
+            return when {
+                id.isEmpty() -> "Belum diatur"
+                id.length <= 4 -> "••••"
+                else -> "•••••${id.takeLast(4)}"
+            }
+        }
+    val profileInitials: String
+        get() {
+            val initials = profileName.split(" ").filter { it.isNotEmpty() }
+                .take(2).joinToString("") { it.first().toString() }
+            return initials.ifEmpty { "T" }.uppercase()
+        }
+
+    suspend fun loadProfile() {
+        try {
+            val me = send(TdApi.GetMe())
+            if (me is TdApi.User) {
+                profileUserId = me.id
+                profileName = listOf(me.firstName, me.lastName)
+                    .filter { it.isNotEmpty() }.joinToString(" ")
+                profileUsername = me.usernames?.activeUsernames?.firstOrNull() ?: ""
+                profilePhone = me.phoneNumber
+            }
+        } catch (e: Exception) {
+            // profil tetap tampil dengan data yang ada
+        }
+        try {
+            val sessions = send(TdApi.GetActiveSessions())
+            if (sessions is TdApi.Sessions) {
+                activeSessionCount = sessions.sessions.size
+            }
+        } catch (e: Exception) {
+            activeSessionCount = -1
+        }
+    }
+
+    /** Hapus data lokal TeleDrive tanpa menyentuh file Telegram,
+     *  sesi, atau kredensial. */
+    fun deleteLocalData() {
+        favorites = emptySet()
+        recent = emptyMap()
+        folders.clear()
+        keepOffline = emptySet()
+        managedIds = emptySet()
+        transfers.clear()
+        saveMetadata()
+        saveTransfers()
+        clearCache()
+        statusText = "Data lokal dihapus. File Telegram tidak terhapus."
+    }
     private var pendingMigration: Pair<Long, List<DriveFile>>? = null
     private var myUserId: Long = 0
 

@@ -27,6 +27,56 @@ final class TDClient: ObservableObject {
     @Published var storageCanDelete = true
     @Published var storageRole = "Owner"
     @Published var managedIds: Set<Int64> = []
+    @Published var profileName = ""
+    @Published var profileUsername = ""
+    @Published var profilePhone = ""
+    @Published var profileUserId: Int64 = 0
+    @Published var activeSessionCount = -1
+
+    var maskedPhone: String {
+        let digits = profilePhone.filter { $0.isNumber }
+        guard digits.count > 6 else { return profilePhone.isEmpty ? "-" : "••••" }
+        return "+\(digits.prefix(2)) •••• •••• \(digits.suffix(4))"
+    }
+    var maskedApiId: String {
+        let id = SecureStore.get("api_id") ?? ""
+        guard id.count > 4 else { return id.isEmpty ? "Belum diatur" : "••••" }
+        return "•••••\(id.suffix(4))"
+    }
+    var profileInitials: String {
+        let parts = profileName.split(separator: " ").prefix(2)
+        let initials = parts.compactMap { $0.first }.map(String.init).joined()
+        return initials.isEmpty ? "T" : initials.uppercased()
+    }
+
+    func loadProfile() async {
+        if let me = try? await request(["@type": "getMe"]) {
+            profileUserId = me.int64("id")
+            profileName = [me.str("first_name"), me.str("last_name")]
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            let usernames = me.obj("usernames")?["active_usernames"] as? [String] ?? []
+            profileUsername = usernames.first ?? me.str("username")
+            profilePhone = me.str("phone_number")
+        }
+        if let sessions = try? await request(["@type": "getActiveSessions"]) {
+            activeSessionCount = sessions.arr("sessions").count
+        }
+    }
+
+    /// Hapus data lokal TeleDrive (metadata, antrean, cache) tanpa
+    /// menyentuh file Telegram, sesi, atau kredensial.
+    func deleteLocalData() async {
+        favorites = []
+        recent = [:]
+        folders = []
+        keepOffline = []
+        managedIds = []
+        transfers = []
+        saveMetadata()
+        saveTransfers()
+        await clearCache()
+        statusText = "Data lokal dihapus. File Telegram tidak terhapus."
+    }
     private var pendingMigration: (fromChatId: Int64, files: [DriveFile])?
     private var myUserId: Int64 = 0
 

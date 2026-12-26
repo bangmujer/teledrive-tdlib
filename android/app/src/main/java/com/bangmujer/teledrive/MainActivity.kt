@@ -1532,6 +1532,7 @@ private fun SettingsScreen(client: TdClient) {
     var confirmClear by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmWipe by remember { mutableStateOf(false) }
+    var confirmDeleteLocal by remember { mutableStateOf(false) }
     val totalSize = client.files.sumOf { it.size }
     val backupCreator = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -1548,6 +1549,57 @@ private fun SettingsScreen(client: TdClient) {
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Text("Profil", style = MaterialTheme.typography.titleSmall)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(56.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    client.profileInitials,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Column {
+                Text(
+                    client.profileName.ifEmpty { "Pengguna Telegram" },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    if (client.profileUsername.isEmpty()) "Username belum diatur"
+                    else "@${client.profileUsername}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    client.maskedPhone,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        SettingRow(
+            "ID Telegram",
+            if (client.profileUserId == 0L) "-" else client.profileUserId.toString()
+        )
+        SettingRow("Koneksi", client.connectionText)
+        SettingRow("Kunci aplikasi", if (appLock) "Aktif" else "Nonaktif")
+        SettingRow("API ID", client.maskedApiId)
+        SettingRow(
+            "Sesi Telegram aktif",
+            if (client.activeSessionCount < 0) "Tidak tersedia"
+            else "${client.activeSessionCount} perangkat"
+        )
+        Text(
+            "API Hash tidak pernah ditampilkan. Periksa sesi aktif lewat Pengaturan Telegram.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
         Text("Akun & Drive", style = MaterialTheme.typography.titleSmall)
         SettingRow("Status", client.connectionText)
         SettingRow("Grup", client.storageChatTitle)
@@ -1604,6 +1656,12 @@ private fun SettingsScreen(client: TdClient) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = { confirmDeleteLocal = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Hapus Data Lokal TeleDrive", color = MaterialTheme.colorScheme.error)
+        }
         OutlinedButton(onClick = { confirmLogout = true }, modifier = Modifier.fillMaxWidth()) {
             Text("Keluar Telegram", color = MaterialTheme.colorScheme.error)
         }
@@ -1682,6 +1740,16 @@ private fun SettingsScreen(client: TdClient) {
             "Bersihkan cache download?", null, "Bersihkan",
             onConfirm = { client.clearCache(); confirmClear = false },
             onDismiss = { confirmClear = false }
+        )
+    }
+    if (confirmDeleteLocal) {
+        ConfirmDialog(
+            "Hapus data lokal TeleDrive?",
+            "Metadata lokal, antrean transfer, dan cache di HP ini dihapus permanen. " +
+                "File di Telegram, sesi login, dan API ID/Hash tidak terhapus.",
+            "Hapus Data Lokal",
+            onConfirm = { client.deleteLocalData(); confirmDeleteLocal = false },
+            onDismiss = { confirmDeleteLocal = false }
         )
     }
     if (confirmLogout) {

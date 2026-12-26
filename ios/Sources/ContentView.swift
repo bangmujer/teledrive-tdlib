@@ -154,11 +154,8 @@ private struct StorageSetupView: View {
                 } footer: {
                     Text("File disimpan di Pesan Tersimpan akun ini. Tidak ada topics di sana, kategori tetap dibaca dari tipe file, dan file lain di Pesan Tersimpan ikut tampil.")
                 }
-                Section("Atau Pilih Grup yang Sudah Ada") {
-                    if client.candidateGroups.isEmpty {
-                        Text("Belum ada grup supergroup yang ditemukan.")
-                            .foregroundStyle(.secondary)
-                    }
+                if !client.candidateGroups.isEmpty {
+                Section("Atau Pilih Grup Milik Sendiri") {
                     ForEach(client.candidateGroups) { group in
                         Button {
                             Task { await client.selectStorageGroup(group) }
@@ -178,6 +175,7 @@ private struct StorageSetupView: View {
                         }
                         .disabled(client.isSettingUpStorage)
                     }
+                }
                 }
                 Section {
                     Button {

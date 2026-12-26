@@ -474,18 +474,12 @@ private fun StorageSetupScreen(client: TdClient) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        item {
-            Text(
-                "Atau Pilih Grup yang Sudah Ada",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(top = 12.dp)
-            )
-        }
-        if (client.candidateGroups.isEmpty()) {
+        if (client.candidateGroups.isNotEmpty()) {
             item {
                 Text(
-                    "Belum ada grup supergroup yang ditemukan.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    "Atau Pilih Grup Milik Sendiri",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 12.dp)
                 )
             }
         }

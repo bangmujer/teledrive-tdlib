@@ -696,11 +696,17 @@ final class TDClient: ObservableObject {
             else { continue }
             let supergroupId = type.int64("supergroup_id")
             var isForum = false
+            var isOwner = false
             if let supergroup = try? await request([
                 "@type": "getSupergroup", "supergroup_id": supergroupId,
             ]) {
                 isForum = supergroup.bool("is_forum")
+                // Hanya grup milik sendiri (creator), bukan grup orang
+                // lain yang cuma digabung/diadmini.
+                isOwner = supergroup.obj("status")?.str("@type")
+                    == "chatMemberStatusCreator"
             }
+            guard isOwner else { continue }
             result.append(StorageCandidate(
                 id: id, title: chat.str("title").isEmpty ? "Grup" : chat.str("title"),
                 supergroupId: supergroupId, isForum: isForum))

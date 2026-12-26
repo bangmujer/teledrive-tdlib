@@ -832,14 +832,21 @@ class TdClient(private val context: Context) {
                 val type = chat.type
                 if (type !is TdApi.ChatTypeSupergroup) continue
                 var isForum = false
+                var isOwner = false
                 try {
                     val supergroup = send(TdApi.GetSupergroup().apply {
                         supergroupId = type.supergroupId
                     })
-                    if (supergroup is TdApi.Supergroup) isForum = supergroup.isForum
+                    if (supergroup is TdApi.Supergroup) {
+                        isForum = supergroup.isForum
+                        // Hanya grup milik sendiri (creator), bukan grup
+                        // orang lain yang cuma digabung/diadmini.
+                        isOwner = supergroup.status is TdApi.ChatMemberStatusCreator
+                    }
                 } catch (e: Exception) {
-                    // abaikan, anggap belum forum
+                    // abaikan, anggap bukan milik sendiri
                 }
+                if (!isOwner) continue
                 result.add(
                     StorageCandidate(
                         id, chat.title.ifEmpty { "Grup" }, type.supergroupId, isForum

@@ -480,7 +480,7 @@ private fun StorageSetupScreen(client: TdClient) {
         if (client.candidateGroups.isNotEmpty()) {
             item {
                 Text(
-                    "Atau Pilih Grup Milik Sendiri",
+                    "Atau Pilih Grup Saya",
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.padding(top = 12.dp)
                 )
@@ -494,8 +494,14 @@ private fun StorageSetupScreen(client: TdClient) {
                 headlineContent = { Text(group.title) },
                 supportingContent = {
                     Text(
-                        if (group.isForum) "Sudah forum/topics"
-                        else "Belum forum — akan diaktifkan (perlu owner)"
+                        when {
+                            group.isOwner && group.isForum ->
+                                "Milik sendiri · Sudah forum/topics"
+                            group.isOwner ->
+                                "Milik sendiri · Belum forum — akan diaktifkan"
+                            else ->
+                                "Admin · Sudah forum · Owner bisa mencabut hak sewaktu-waktu"
+                        }
                     )
                 }
             )
@@ -1473,6 +1479,10 @@ private fun SettingsScreen(client: TdClient) {
             onClick = { client.changeStorageGroup() },
             modifier = Modifier.fillMaxWidth()
         ) { Text("Ganti Grup Storage (file lama tidak ikut pindah)") }
+        OutlinedButton(
+            onClick = { client.startMigration() },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Pindah Storage + Migrasi File") }
         Spacer(Modifier.height(12.dp))
         Text("Keamanan", style = MaterialTheme.typography.titleSmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1776,6 +1786,13 @@ private fun DetailScreen(client: TdClient, file: DriveFile, onBack: () -> Unit) 
                 "Topic",
                 client.topics.firstOrNull { it.id == file.topicId }?.name ?: "General"
             )
+            if (client.isSavedMessagesStorage) {
+                SettingRow(
+                    "Asal file",
+                    if (file.isManaged) "Dari TeleDrive"
+                    else "Sudah ada di Pesan Tersimpan"
+                )
+            }
             SettingRow(
                 "Status lokal",
                 when {
@@ -1866,11 +1883,16 @@ private fun DetailScreen(client: TdClient, file: DriveFile, onBack: () -> Unit) 
 
             OutlinedButton(
                 onClick = { confirmDelete = true },
+                enabled = client.canDelete(file),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Filled.Delete, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Hapus dari Telegram", color = MaterialTheme.colorScheme.error)
+                Text(
+                    if (client.canDelete(file)) "Hapus dari Telegram"
+                    else "Hapus Dinonaktifkan",
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }

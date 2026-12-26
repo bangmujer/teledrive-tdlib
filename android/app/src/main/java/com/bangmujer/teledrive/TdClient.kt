@@ -38,7 +38,8 @@ data class DriveFile(
     val topicId: Int,
     val category: DriveCategory,
     val localPath: String? = null,
-    val downloadProgress: Double? = null
+    val downloadProgress: Double? = null,
+    val isManaged: Boolean = false
 ) {
     val isDownloaded: Boolean
         get() = !localPath.isNullOrEmpty() && File(localPath).exists()
@@ -62,7 +63,10 @@ data class StorageCandidate(
     val id: Long,
     val title: String,
     val supergroupId: Long,
-    val isForum: Boolean
+    val isForum: Boolean,
+    val isOwner: Boolean = true,
+    val canDelete: Boolean = true,
+    val canManageTopics: Boolean = true
 )
 
 data class VirtualFolder(
@@ -125,6 +129,13 @@ class TdClient(private val context: Context) {
         private set
     var storageWarning by mutableStateOf("")
         private set
+    var storageCanDelete by mutableStateOf(true)
+        private set
+    var storageRole by mutableStateOf("Owner")
+        private set
+    var managedIds by mutableStateOf<Set<Long>>(emptySet())
+        private set
+    private var pendingMigration: Pair<Long, List<DriveFile>>? = null
     private var myUserId: Long = 0
 
     private var storageChatId: Long = 0
@@ -397,6 +408,7 @@ class TdClient(private val context: Context) {
             put("recent", recentJson)
             put("folders", foldersJson)
             put("keepOffline", JSONArray(keepOffline.toList()))
+            put("managedIds", JSONArray(managedIds.toList()))
         }
     }
 
@@ -427,6 +439,9 @@ class TdClient(private val context: Context) {
             }
         }
         keepOffline = json.optJSONArray("keepOffline")?.let { array ->
+            (0 until array.length()).map { array.getLong(it) }.toSet()
+        } ?: emptySet()
+        managedIds = json.optJSONArray("managedIds")?.let { array ->
             (0 until array.length()).map { array.getLong(it) }.toSet()
         } ?: emptySet()
     }
@@ -738,6 +753,8 @@ class TdClient(private val context: Context) {
                 if (response !is TdApi.Chat) throw TdException("Grup gagal dibuat.")
                 storageChatId = response.id
                 storageChatTitle = response.title.ifEmpty { "TeleDrive Storage" }
+                storageRole = "Owner"
+                storageCanDelete = true
                 isSavedMessagesStorage = false
                 saveStorageChatId(storageChatId)
                 context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
@@ -746,6 +763,7 @@ class TdClient(private val context: Context) {
                 ensureStandardTopics()
                 stage = AuthStage.Ready
                 loadStorage()
+                runPendingMigrationIfNeeded()
             } catch (e: Exception) {
                 errorText = "Gagal membuat grup storage: ${e.message}"
             } finally {
@@ -768,6 +786,8 @@ class TdClient(private val context: Context) {
                 }
                 storageChatId = candidate.id
                 storageChatTitle = candidate.title
+                storageRole = if (candidate.isOwner) "Owner" else "Admin"
+                storageCanDelete = candidate.canDelete
                 isSavedMessagesStorage = false
                 saveStorageChatId(storageChatId)
                 context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
@@ -776,6 +796,7 @@ class TdClient(private val context: Context) {
                 ensureStandardTopics()
                 stage = AuthStage.Ready
                 loadStorage()
+                runPendingMigrationIfNeeded()
             } catch (e: Exception) {
                 errorText = "Grup ini tidak bisa dipakai: ${e.message}. " +
                     "Mengaktifkan forum perlu hak owner grup."
@@ -802,6 +823,8 @@ class TdClient(private val context: Context) {
                 }
                 storageChatId = chat.id
                 storageChatTitle = "Pesan Tersimpan"
+                storageRole = "Pribadi"
+                storageCanDelete = true
                 isSavedMessagesStorage = true
                 saveStorageChatId(storageChatId)
                 context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
@@ -809,12 +832,138 @@ class TdClient(private val context: Context) {
                 rememberStorageOwner()
                 stage = AuthStage.Ready
                 loadStorage()
+                runPendingMigrationIfNeeded()
             } catch (e: Exception) {
                 errorText = "Gagal memakai Pesan Tersimpan: ${e.message}"
             } finally {
                 isSettingUpStorage = false
             }
         }
+    }
+
+    /** Pindah storage sekaligus menyalin semua file ke tujuan. */
+    fun startMigration() {
+        pendingMigration = storageChatId to files.toList()
+        scope.launch {
+            stage = AuthStage.NeedsStorageSetup
+            loadCandidateGroups()
+        }
+    }
+
+    private suspend fun runPendingMigrationIfNeeded() {
+        val pending = pendingMigration ?: return
+        pendingMigration = null
+        if (pending.first == storageChatId) return
+        migrate(pending.second, pending.first)
+    }
+
+    /** Salin file per kategori ke topic tujuan. Ledger persisten
+     *  mencegah salinan ganda; file lama tidak dihapus. */
+    private suspend fun migrate(sourceFiles: List<DriveFile>, fromChatId: Long) {
+        val transfer = TransferItem(
+            isUpload = true, name = "Migrasi storage",
+            size = sourceFiles.sumOf { it.size }, state = "Berjalan",
+            progress = 0.0, detail = "0/${sourceFiles.size} file"
+        )
+        transfers.add(0, transfer)
+        saveTransfers()
+        val ledgerFile = File(context.filesDir, "migration-ledger.json")
+        val ledger = mutableMapOf<String, Long>()
+        try {
+            if (ledgerFile.exists()) {
+                val json = JSONObject(ledgerFile.readText())
+                json.keys().forEach { key -> ledger[key] = json.getLong(key) }
+            }
+        } catch (e: Exception) {
+            // ledger rusak: mulai kosong
+        }
+        fun saveLedger() {
+            try {
+                val json = JSONObject()
+                ledger.forEach { (key, value) -> json.put(key, value) }
+                ledgerFile.writeText(json.toString())
+            } catch (e: Exception) {
+                // abaikan
+            }
+        }
+        var done = 0
+        var failed = 0
+        val idMap = mutableMapOf<Long, Long>()
+        for ((category, group) in sourceFiles.groupBy { it.category }) {
+            val topicName = if (category == DriveCategory.ALL) "General" else category.label
+            val targetTopic = topics.firstOrNull {
+                it.name.lowercase() == topicName.lowercase()
+            }
+            val sorted = group.sortedBy { it.id }
+            for (chunk in sorted.chunked(100)) {
+                val todo = chunk.filter { ledger["$fromChatId:${it.id}"] == null }
+                for (file in chunk) {
+                    val mapped = ledger["$fromChatId:${file.id}"]
+                    if (mapped != null) {
+                        idMap[file.id] = mapped
+                        done++
+                    }
+                }
+                if (todo.isEmpty()) continue
+                try {
+                    val response = send(TdApi.ForwardMessages().apply {
+                        chatId = storageChatId
+                        topicId = if (!isSavedMessagesStorage &&
+                            targetTopic != null && !targetTopic.isGeneral
+                        ) {
+                            TdApi.MessageTopicForum().apply {
+                                forumTopicId = targetTopic.id
+                            }
+                        } else {
+                            null
+                        }
+                        fromChatId = fromChatId
+                        messageIds = todo.map { it.id }.toLongArray()
+                        sendCopy = true
+                        removeCaption = false
+                    })
+                    val messages = (response as? TdApi.Messages)?.messages
+                    todo.forEachIndexed { index, file ->
+                        val newId = messages?.getOrNull(index)?.id ?: 0
+                        if (newId != 0L) {
+                            ledger["$fromChatId:${file.id}"] = newId
+                            idMap[file.id] = newId
+                            done++
+                        } else {
+                            failed++
+                        }
+                    }
+                    saveLedger()
+                } catch (e: Exception) {
+                    failed += todo.size
+                }
+                val index = transfers.indexOfFirst { it.id == transfer.id }
+                if (index >= 0) {
+                    transfers[index] = transfers[index].copy(
+                        progress = (done + failed).toDouble() /
+                            maxOf(sourceFiles.size, 1),
+                        detail = "$done berhasil, $failed gagal dari ${sourceFiles.size} file"
+                    )
+                    saveTransfers()
+                }
+            }
+        }
+        favorites = favorites.map { idMap[it] ?: it }.toSet()
+        keepOffline = keepOffline.map { idMap[it] ?: it }.toSet()
+        managedIds = managedIds.map { idMap[it] ?: it }.toSet()
+        recent = recent.mapKeys { (id, _) -> idMap[id] ?: id }
+        for (index in folders.indices) {
+            folders[index] = folders[index].copy(
+                fileIds = folders[index].fileIds.map { idMap[it] ?: it }
+            )
+        }
+        saveMetadata()
+        finishTransfer(
+            transfer.id, if (failed == 0) "Selesai" else "Gagal",
+            "$done berhasil, $failed gagal. File lama tidak dihapus."
+        )
+        statusText = "Migrasi selesai: $done file tersalin."
+        loadStorage()
     }
 
     fun changeStorageGroup() {
@@ -884,23 +1033,33 @@ class TdClient(private val context: Context) {
                 if (type !is TdApi.ChatTypeSupergroup) continue
                 var isForum = false
                 var isOwner = false
+                var isAdmin = false
+                var canDelete = true
+                var canManageTopics = true
                 try {
                     val supergroup = send(TdApi.GetSupergroup().apply {
                         supergroupId = type.supergroupId
                     })
                     if (supergroup is TdApi.Supergroup) {
                         isForum = supergroup.isForum
-                        // Hanya grup milik sendiri (creator), bukan grup
-                        // orang lain yang cuma digabung/diadmini.
                         isOwner = supergroup.status is TdApi.ChatMemberStatusCreator
+                        val status = supergroup.status
+                        if (status is TdApi.ChatMemberStatusAdministrator) {
+                            isAdmin = true
+                            canDelete = status.rights?.canDeleteMessages ?: false
+                            canManageTopics = status.rights?.canManageTopics ?: false
+                        }
                     }
                 } catch (e: Exception) {
-                    // abaikan, anggap bukan milik sendiri
+                    // abaikan, anggap bukan milik/admin
                 }
-                if (!isOwner) continue
+                // Owner selalu boleh. Admin non-owner hanya kalau grupnya
+                // sudah forum. Member biasa ditolak.
+                if (!isOwner && !(isAdmin && isForum)) continue
                 result.add(
                     StorageCandidate(
-                        id, chat.title.ifEmpty { "Grup" }, type.supergroupId, isForum
+                        id, chat.title.ifEmpty { "Grup" }, type.supergroupId, isForum,
+                        isOwner, canDelete, canManageTopics
                     )
                 )
             } catch (e: Exception) {
@@ -1038,6 +1197,7 @@ class TdClient(private val context: Context) {
     private fun parseFile(message: TdApi.Message): DriveFile? {
         var name = ""
         var mime = ""
+        var captionText = ""
         var fileObject: TdApi.File? = null
         val contentType: String
         when (val content = message.content) {
@@ -1046,36 +1206,42 @@ class TdClient(private val context: Context) {
                 name = content.document.fileName
                 mime = content.document.mimeType
                 fileObject = content.document.document
+                captionText = content.caption?.text ?: ""
             }
             is TdApi.MessagePhoto -> {
                 contentType = "photo"
                 name = "Foto ${message.date}.jpg"
                 mime = "image/jpeg"
                 fileObject = content.photo.sizes.lastOrNull()?.photo
+                captionText = content.caption?.text ?: ""
             }
             is TdApi.MessageVideo -> {
                 contentType = "video"
                 name = content.video.fileName.ifEmpty { "Video ${message.date}.mp4" }
                 mime = content.video.mimeType
                 fileObject = content.video.video
+                captionText = content.caption?.text ?: ""
             }
             is TdApi.MessageAudio -> {
                 contentType = "audio"
                 name = content.audio.fileName.ifEmpty { "${content.audio.title}.mp3" }
                 mime = content.audio.mimeType
                 fileObject = content.audio.audio
+                captionText = content.caption?.text ?: ""
             }
             is TdApi.MessageAnimation -> {
                 contentType = "video"
                 name = content.animation.fileName.ifEmpty { "Animasi ${message.date}.mp4" }
                 mime = content.animation.mimeType
                 fileObject = content.animation.animation
+                captionText = content.caption?.text ?: ""
             }
             is TdApi.MessageVoiceNote -> {
                 contentType = "audio"
                 name = "Voice ${message.date}.ogg"
                 mime = content.voiceNote.mimeType
                 fileObject = content.voiceNote.voice
+                captionText = content.caption?.text ?: ""
             }
             else -> return null
         }
@@ -1090,7 +1256,8 @@ class TdClient(private val context: Context) {
             date = message.date.toLong(),
             topicId = topicId,
             category = categoryFor(name, mime, contentType),
-            localPath = if (file.local.isDownloadingCompleted) file.local.path else null
+            localPath = if (file.local.isDownloadingCompleted) file.local.path else null,
+            isManaged = captionText.contains("[tdrive:v1:") || message.id in managedIds
         )
     }
 
@@ -1268,7 +1435,7 @@ class TdClient(private val context: Context) {
             } else {
                 null
             }
-            send(TdApi.SendMessage().apply {
+            val sent = send(TdApi.SendMessage().apply {
                 chatId = storageChatId
                 this.topicId = topicId
                 inputMessageContent = TdApi.InputMessageDocument().apply {
@@ -1279,11 +1446,19 @@ class TdClient(private val context: Context) {
                         disableContentTypeDetection = false
                     }
                     caption = TdApi.FormattedText().apply {
-                        text = ""
+                        text = if (isSavedMessagesStorage) {
+                            "[tdrive:v1:${UUID.randomUUID().toString().take(8)}]"
+                        } else {
+                            ""
+                        }
                         entities = emptyArray()
                     }
                 }
             })
+            if (sent is TdApi.Message) {
+                managedIds = managedIds + sent.id
+                saveMetadata()
+            }
             finishTransfer(transferId, "Selesai", "")
             statusText = "Upload terkirim."
         } catch (e: Exception) {
@@ -1292,7 +1467,24 @@ class TdClient(private val context: Context) {
         }
     }
 
+    /** File boleh dihapus hanya bila haknya ada dan, khusus Pesan
+     *  Tersimpan, file itu memang asal TeleDrive (fail-safe). */
+    fun canDelete(file: DriveFile): Boolean {
+        if (!storageCanDelete) return false
+        if (isSavedMessagesStorage && !file.isManaged) return false
+        return true
+    }
+
     fun delete(file: DriveFile) {
+        if (!canDelete(file)) {
+            errorText = if (isSavedMessagesStorage && !file.isManaged) {
+                "File ini tidak dapat dipastikan berasal dari TeleDrive. " +
+                    "Penghapusan dinonaktifkan untuk melindungi pesan pribadi kamu."
+            } else {
+                "Hak menghapus file tidak tersedia di grup ini."
+            }
+            return
+        }
         scope.launch { deleteAndWait(file) }
     }
 

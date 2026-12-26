@@ -24,6 +24,10 @@ final class TDClient: ObservableObject {
     @Published var isSettingUpStorage = false
     @Published var isSavedMessagesStorage = false
     @Published var storageWarning = ""
+    @Published var storageCanDelete = true
+    @Published var storageRole = "Owner"
+    @Published var managedIds: Set<Int64> = []
+    private var pendingMigration: (fromChatId: Int64, files: [DriveFile])?
     private var myUserId: Int64 = 0
 
     private(set) var storageChatId: Int64 = 0
@@ -341,6 +345,7 @@ final class TDClient: ObservableObject {
         })
         folders = decoded.folders
         keepOffline = Set(decoded.keepOffline)
+        managedIds = Set(decoded.managedIds)
     }
 
     private func saveMetadata() {
@@ -348,7 +353,8 @@ final class TDClient: ObservableObject {
             favorites: Array(favorites),
             recent: Dictionary(uniqueKeysWithValues: recent.map { (String($0.key), $0.value.timeIntervalSince1970) }),
             folders: folders,
-            keepOffline: Array(keepOffline)
+            keepOffline: Array(keepOffline),
+            managedIds: Array(managedIds)
         )
         if let data = try? JSONEncoder().encode(metadata) {
             try? data.write(to: metadataURL, options: .atomic)
@@ -457,7 +463,8 @@ final class TDClient: ObservableObject {
             favorites: Array(favorites),
             recent: Dictionary(uniqueKeysWithValues: recent.map { (String($0.key), $0.value.timeIntervalSince1970) }),
             folders: folders,
-            keepOffline: Array(keepOffline)
+            keepOffline: Array(keepOffline),
+            managedIds: Array(managedIds)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -484,6 +491,7 @@ final class TDClient: ObservableObject {
             })
             folders = decoded.folders
             keepOffline = Set(decoded.keepOffline)
+            managedIds = Set(decoded.managedIds)
             saveMetadata()
             statusText = "Backup metadata dipulihkan."
         } catch {
@@ -610,6 +618,8 @@ final class TDClient: ObservableObject {
             guard chatId != 0 else { throw TDError(message: "Grup gagal dibuat.") }
             storageChatId = chatId
             storageChatTitle = chat.str("title").isEmpty ? "TeleDrive Storage" : chat.str("title")
+            storageRole = "Owner"
+            storageCanDelete = true
             isSavedMessagesStorage = false
             UserDefaults.standard.set(chatId, forKey: "storage_chat_id")
             UserDefaults.standard.set(false, forKey: "storage_is_saved_messages")
@@ -617,6 +627,7 @@ final class TDClient: ObservableObject {
             try await ensureStandardTopics()
             stage = .ready
             await loadStorage()
+            await runPendingMigrationIfNeeded()
         } catch {
             errorText = "Gagal membuat grup storage: \(error.localizedDescription)"
         }
@@ -638,6 +649,8 @@ final class TDClient: ObservableObject {
             }
             storageChatId = candidate.id
             storageChatTitle = candidate.title
+            storageRole = candidate.isOwner ? "Owner" : "Admin"
+            storageCanDelete = candidate.canDelete
             isSavedMessagesStorage = false
             UserDefaults.standard.set(candidate.id, forKey: "storage_chat_id")
             UserDefaults.standard.set(false, forKey: "storage_is_saved_messages")
@@ -645,6 +658,7 @@ final class TDClient: ObservableObject {
             try await ensureStandardTopics()
             stage = .ready
             await loadStorage()
+            await runPendingMigrationIfNeeded()
         } catch {
             errorText = "Grup ini tidak bisa dipakai: \(error.localizedDescription). "
                 + "Mengaktifkan forum perlu hak owner grup."
@@ -667,15 +681,139 @@ final class TDClient: ObservableObject {
             guard chatId != 0 else { throw TDError(message: "Pesan Tersimpan tidak terbuka.") }
             storageChatId = chatId
             storageChatTitle = "Pesan Tersimpan"
+            storageRole = "Pribadi"
+            storageCanDelete = true
             isSavedMessagesStorage = true
             UserDefaults.standard.set(chatId, forKey: "storage_chat_id")
             UserDefaults.standard.set(true, forKey: "storage_is_saved_messages")
             await rememberStorageOwner()
             stage = .ready
             await loadStorage()
+            await runPendingMigrationIfNeeded()
         } catch {
             errorText = "Gagal memakai Pesan Tersimpan: \(error.localizedDescription)"
         }
+    }
+
+    /// Pindah storage sekaligus menyalin semua file ke tujuan.
+    func startMigration() async {
+        pendingMigration = (fromChatId: storageChatId, files: files)
+        stage = .needsStorageSetup
+        await loadCandidateGroups()
+    }
+
+    private func runPendingMigrationIfNeeded() async {
+        guard let pending = pendingMigration,
+              pending.fromChatId != storageChatId else {
+            pendingMigration = nil
+            return
+        }
+        pendingMigration = nil
+        await migrate(files: pending.files, fromChatId: pending.fromChatId)
+    }
+
+    /// Salin file per kategori ke topic tujuan. Ledger persisten
+    /// mencegah salinan ganda; file lama tidak dihapus.
+    private func migrate(files sourceFiles: [DriveFile], fromChatId: Int64) async {
+        let transferId = UUID()
+        transfers.insert(TransferItem(
+            id: transferId, kind: .upload, name: "Migrasi storage",
+            size: sourceFiles.reduce(0) { $0 + $1.size },
+            state: .running, progress: 0,
+            detail: "0/\(sourceFiles.count) file"), at: 0)
+        saveTransfers()
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let ledgerURL = support.appendingPathComponent("migration-ledger.json")
+        var ledger: [String: Int64] = [:]
+        if let data = try? Data(contentsOf: ledgerURL),
+           let decoded = try? JSONDecoder().decode([String: Int64].self, from: data) {
+            ledger = decoded
+        }
+        func saveLedger() {
+            if let data = try? JSONEncoder().encode(ledger) {
+                try? data.write(to: ledgerURL, options: .atomic)
+            }
+        }
+        var done = 0
+        var failed = 0
+        var idMap: [Int64: Int64] = [:]
+        let grouped = Dictionary(grouping: sourceFiles) { $0.category }
+        for (category, group) in grouped {
+            let topicName = category == .all ? "General" : category.rawValue
+            let targetTopic = topics.first {
+                $0.name.lowercased() == topicName.lowercased()
+            }
+            let sorted = group.sorted { $0.id < $1.id }
+            for chunkStart in stride(from: 0, to: sorted.count, by: 100) {
+                let chunk = Array(sorted[chunkStart..<min(chunkStart + 100, sorted.count)])
+                let todo = chunk.filter {
+                    ledger["\(fromChatId):\($0.id)"] == nil
+                }
+                for file in chunk {
+                    if let mapped = ledger["\(fromChatId):\($0.id)"] {
+                        idMap[file.id] = mapped
+                        done += 1
+                    }
+                }
+                if todo.isEmpty { continue }
+                var payload: TDObject = [
+                    "@type": "forwardMessages",
+                    "chat_id": storageChatId,
+                    "from_chat_id": fromChatId,
+                    "message_ids": todo.map { $0.id },
+                    "send_copy": true,
+                    "remove_caption": false,
+                ]
+                if !isSavedMessagesStorage, let targetTopic, !targetTopic.isGeneral {
+                    payload["topic_id"] = [
+                        "@type": "messageTopicForum",
+                        "forum_topic_id": targetTopic.id,
+                    ]
+                }
+                do {
+                    let response = try await request(payload)
+                    let rawMessages = response["messages"] as? [Any] ?? []
+                    for (index, file) in todo.enumerated() {
+                        let newId = index < rawMessages.count
+                            ? (rawMessages[index] as? TDObject)?.int64("id") ?? 0 : 0
+                        if newId != 0 {
+                            ledger["\(fromChatId):\(file.id)"] = newId
+                            idMap[file.id] = newId
+                            done += 1
+                        } else {
+                            failed += 1
+                        }
+                    }
+                    saveLedger()
+                } catch {
+                    failed += todo.count
+                }
+                if let index = transfers.firstIndex(where: { $0.id == transferId }) {
+                    transfers[index].progress =
+                        Double(done + failed) / Double(max(sourceFiles.count, 1))
+                    transfers[index].detail =
+                        "\(done) berhasil, \(failed) gagal dari \(sourceFiles.count) file"
+                    saveTransfers()
+                }
+            }
+        }
+        // Metadata lokal mengikuti ID baru.
+        favorites = Set(favorites.map { idMap[$0] ?? $0 })
+        keepOffline = Set(keepOffline.map { idMap[$0] ?? $0 })
+        managedIds = Set(managedIds.map { idMap[$0] ?? $0 })
+        recent = Dictionary(uniqueKeysWithValues: recent.map {
+            (idMap[$0.key] ?? $0.key, $0.value)
+        })
+        for index in folders.indices {
+            folders[index].fileIds = folders[index].fileIds.map { idMap[$0] ?? $0 }
+        }
+        saveMetadata()
+        finishTransfer(transferId,
+                       state: failed == 0 ? .done : .failed,
+                       detail: "\(done) berhasil, \(failed) gagal. File lama tidak dihapus.")
+        statusText = "Migrasi selesai: \(done) file tersalin."
+        await loadStorage()
     }
 
     /// Ganti grup storage dari Pengaturan.
@@ -735,19 +873,30 @@ final class TDClient: ObservableObject {
             let supergroupId = type.int64("supergroup_id")
             var isForum = false
             var isOwner = false
+            var isAdmin = false
+            var canDelete = true
+            var canManageTopics = true
             if let supergroup = try? await request([
                 "@type": "getSupergroup", "supergroup_id": supergroupId,
             ]) {
                 isForum = supergroup.bool("is_forum")
-                // Hanya grup milik sendiri (creator), bukan grup orang
-                // lain yang cuma digabung/diadmini.
-                isOwner = supergroup.obj("status")?.str("@type")
-                    == "chatMemberStatusCreator"
+                let status = supergroup.obj("status")
+                isOwner = status?.str("@type") == "chatMemberStatusCreator"
+                isAdmin = status?.str("@type") == "chatMemberStatusAdministrator"
+                if isAdmin, let rights = status?.obj("rights") {
+                    canDelete = rights.bool("can_delete_messages")
+                    canManageTopics = rights.bool("can_manage_topics")
+                }
             }
-            guard isOwner else { continue }
+            // Owner selalu boleh. Admin non-owner hanya kalau grupnya
+            // sudah forum (app tidak mengaktifkan forum grup orang).
+            // Member biasa ditolak.
+            guard isOwner || (isAdmin && isForum) else { continue }
             result.append(StorageCandidate(
                 id: id, title: chat.str("title").isEmpty ? "Grup" : chat.str("title"),
-                supergroupId: supergroupId, isForum: isForum))
+                supergroupId: supergroupId, isForum: isForum,
+                isOwner: isOwner, canDelete: canDelete,
+                canManageTopics: canManageTopics))
         }
         candidateGroups = result
     }
@@ -908,7 +1057,10 @@ final class TDClient: ObservableObject {
             topicId: topicId,
             category: categoryFor(name: name, mimeType: mime, contentType: contentType),
             localPath: local?.bool("is_downloading_completed") == true ? local?.str("path") : nil,
-            downloadProgress: nil
+            downloadProgress: nil,
+            isManaged: (content.obj("caption")?.str("text") ?? "")
+                .contains("[tdrive:v1:")
+                || managedIds.contains(message.int64("id"))
         )
     }
 
@@ -1059,14 +1211,23 @@ final class TDClient: ObservableObject {
                     "document": ["@type": "inputFileLocal", "path": path],
                     "disable_content_type_detection": false,
                 ],
-                "caption": ["@type": "formattedText", "text": "", "entities": [Any]()],
+                "caption": ["@type": "formattedText",
+                            "text": isSavedMessagesStorage
+                                ? "[tdrive:v1:\(UUID().uuidString.prefix(8).lowercased())]"
+                                : "",
+                            "entities": [Any]()],
             ],
         ]
         if let topic, !topic.isGeneral {
             payload["topic_id"] = ["@type": "messageTopicForum", "forum_topic_id": topic.id]
         }
         do {
-            _ = try await request(payload)
+            let sent = try await request(payload)
+            let sentId = sent.int64("id")
+            if sentId != 0 {
+                managedIds.insert(sentId)
+                saveMetadata()
+            }
             finishTransfer(transferId, state: .done, detail: "")
             statusText = "Upload terkirim."
         } catch {
@@ -1075,7 +1236,21 @@ final class TDClient: ObservableObject {
         }
     }
 
+    /// File boleh dihapus dari app hanya bila haknya ada dan, khusus
+    /// Pesan Tersimpan, file itu memang asal TeleDrive (fail-safe).
+    func canDelete(_ file: DriveFile) -> Bool {
+        if !storageCanDelete { return false }
+        if isSavedMessagesStorage && !file.isManaged { return false }
+        return true
+    }
+
     func delete(_ file: DriveFile) async {
+        guard canDelete(file) else {
+            errorText = isSavedMessagesStorage && !file.isManaged
+                ? "File ini tidak dapat dipastikan berasal dari TeleDrive. Penghapusan dinonaktifkan untuk melindungi pesan pribadi kamu."
+                : "Hak menghapus file tidak tersedia di grup ini."
+            return
+        }
         await run {
             _ = try await request([
                 "@type": "deleteMessages",

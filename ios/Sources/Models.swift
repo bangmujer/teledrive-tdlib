@@ -40,6 +40,7 @@ struct DriveFile: Identifiable, Hashable {
     let category: DriveCategory
     var localPath: String?
     var downloadProgress: Double?
+    var isManaged: Bool = false
 
     var sizeText: String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
@@ -155,6 +156,7 @@ struct LocalMetadata: Codable {
     var recent: [String: Double] = [:]
     var folders: [VirtualFolder] = []
     var keepOffline: [Int64] = []
+    var managedIds: [Int64] = []
 }
 
 
@@ -164,4 +166,7 @@ struct StorageCandidate: Identifiable, Hashable {
     let title: String
     let supergroupId: Int64
     let isForum: Bool
+    var isOwner: Bool = true
+    var canDelete: Bool = true
+    var canManageTopics: Bool = true
 }

@@ -156,7 +156,7 @@ private struct StorageSetupView: View {
                     Text("File disimpan di Pesan Tersimpan akun ini. Tidak ada topics di sana, kategori tetap dibaca dari tipe file, dan file lain di Pesan Tersimpan ikut tampil.")
                 }
                 if !client.candidateGroups.isEmpty {
-                Section("Atau Pilih Grup Milik Sendiri") {
+                Section("Atau Pilih Grup Saya") {
                     ForEach(client.candidateGroups) { group in
                         Button {
                             pendingGroup = group
@@ -164,9 +164,11 @@ private struct StorageSetupView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(group.title).foregroundStyle(.primary)
-                                    Text(group.isForum
-                                         ? "Sudah forum/topics"
-                                         : "Belum forum — akan diaktifkan (perlu owner)")
+                                    Text(group.isOwner
+                                         ? (group.isForum
+                                            ? "Milik sendiri · Sudah forum/topics"
+                                            : "Milik sendiri · Belum forum — akan diaktifkan")
+                                         : "Admin · Sudah forum · Owner bisa mencabut hak sewaktu-waktu")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -1136,6 +1138,11 @@ private struct SettingsView: View {
                     } label: {
                         Label("Ganti Grup Storage (file lama tidak ikut pindah)", systemImage: "folder.badge.gearshape")
                     }
+                    Button {
+                        Task { await client.startMigration() }
+                    } label: {
+                        Label("Pindah Storage + Migrasi File", systemImage: "arrow.right.doc.on.clipboard")
+                    }
                 }
                 Section {
                     Toggle("Kunci Aplikasi (Face ID / PIN)", isOn: $appLockEnabled)
@@ -1363,6 +1370,12 @@ private struct FileDetailView: View {
                         LabeledContent("Status lokal",
                                        value: client.keepOffline.contains(live.id) ? "Offline"
                                            : live.isDownloaded ? "Terdownload" : "Belum terdownload")
+                        if client.isSavedMessagesStorage {
+                            LabeledContent("Asal file",
+                                           value: live.isManaged
+                                               ? "Dari TeleDrive"
+                                               : "Sudah ada di Pesan Tersimpan")
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1441,10 +1454,14 @@ private struct FileDetailView: View {
                     Button(role: .destructive) {
                         confirmDelete = true
                     } label: {
-                        Label("Hapus dari Telegram", systemImage: "trash")
+                        Label(client.canDelete(live)
+                              ? "Hapus dari Telegram"
+                              : "Hapus Dinonaktifkan",
+                              systemImage: "trash")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .disabled(!client.canDelete(live))
                 }
                 .padding()
             }

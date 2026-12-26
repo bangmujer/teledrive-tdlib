@@ -42,8 +42,8 @@ final class TDClient: ObservableObject {
             errorText = "API ID harus angka dan API Hash tidak boleh kosong."
             return
         }
-        SecureStore.set(String(value), forKey: "td_api_id")
-        SecureStore.set(trimmedHash, forKey: "td_api_hash")
+        SecureStore.set(String(value), for: "td_api_id")
+        SecureStore.set(trimmedHash, for: "td_api_hash")
         errorText = nil
         stage = .starting
         start()
@@ -61,8 +61,8 @@ final class TDClient: ObservableObject {
         let oldId = UserDefaults.standard.integer(forKey: "td_api_id")
         let oldHash = UserDefaults.standard.string(forKey: "td_api_hash") ?? ""
         if oldId > 0, !oldHash.isEmpty, SecureStore.get("td_api_hash") == nil {
-            SecureStore.set(String(oldId), forKey: "td_api_id")
-            SecureStore.set(oldHash, forKey: "td_api_hash")
+            SecureStore.set(String(oldId), for: "td_api_id")
+            SecureStore.set(oldHash, for: "td_api_hash")
         }
         UserDefaults.standard.removeObject(forKey: "td_api_id")
         UserDefaults.standard.removeObject(forKey: "td_api_hash")

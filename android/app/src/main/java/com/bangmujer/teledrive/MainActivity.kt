@@ -99,6 +99,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -1558,12 +1559,31 @@ private fun SettingsScreen(client: TdClient) {
                 modifier = Modifier.size(56.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    client.profileInitials,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                val photoBitmap = remember(client.profilePhotoPath) {
+                    client.profilePhotoPath?.let { path ->
+                        try {
+                            android.graphics.BitmapFactory.decodeFile(path)
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                }
+                if (photoBitmap != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = photoBitmap.asImageBitmap(),
+                        contentDescription = "Foto profil Telegram",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.size(56.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                    )
+                } else {
+                    Text(
+                        client.profileInitials,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             Column {
                 Text(

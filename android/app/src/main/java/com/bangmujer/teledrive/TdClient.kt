@@ -145,6 +145,8 @@ class TdClient(private val context: Context) {
         private set
     var activeSessionCount by mutableStateOf(-1)
         private set
+    var profilePhotoPath by mutableStateOf<String?>(null)
+        private set
 
     val maskedPhone: String
         get() {
@@ -180,6 +182,29 @@ class TdClient(private val context: Context) {
                     .filter { it.isNotEmpty() }.joinToString(" ")
                 profileUsername = me.usernames?.activeUsernames?.firstOrNull() ?: ""
                 profilePhone = me.phoneNumber
+                val small = me.profilePhoto?.small
+                if (small != null) {
+                    if (small.local.isDownloadingCompleted) {
+                        profilePhotoPath = small.local.path
+                    } else {
+                        try {
+                            val downloaded = send(TdApi.DownloadFile().apply {
+                                fileId = small.id
+                                priority = 16
+                                offset = 0
+                                limit = 0
+                                synchronous = true
+                            })
+                            if (downloaded is TdApi.File &&
+                                downloaded.local.isDownloadingCompleted
+                            ) {
+                                profilePhotoPath = downloaded.local.path
+                            }
+                        } catch (e: Exception) {
+                            // fallback inisial
+                        }
+                    }
+                }
             }
         } catch (e: Exception) {
             // profil tetap tampil dengan data yang ada

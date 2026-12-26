@@ -32,6 +32,7 @@ final class TDClient: ObservableObject {
     @Published var profilePhone = ""
     @Published var profileUserId: Int64 = 0
     @Published var activeSessionCount = -1
+    @Published var profilePhotoPath: String?
 
     var maskedPhone: String {
         let digits = profilePhone.filter { $0.isNumber }
@@ -57,6 +58,25 @@ final class TDClient: ObservableObject {
             let usernames = me.obj("usernames")?["active_usernames"] as? [String] ?? []
             profileUsername = usernames.first ?? me.str("username")
             profilePhone = me.str("phone_number")
+            if let photo = me.obj("profile_photo"),
+               let small = photo.obj("small") {
+                let local = small.obj("local")
+                if local?.bool("is_downloading_completed") == true {
+                    profilePhotoPath = local?.str("path")
+                } else if let downloaded = try? await request([
+                    "@type": "downloadFile",
+                    "file_id": small.int("id"),
+                    "priority": 16,
+                    "offset": 0,
+                    "limit": 0,
+                    "synchronous": true,
+                ]) {
+                    let downloadedLocal = downloaded.obj("local")
+                    if downloadedLocal?.bool("is_downloading_completed") == true {
+                        profilePhotoPath = downloadedLocal?.str("path")
+                    }
+                }
+            }
         }
         if let sessions = try? await request(["@type": "getActiveSessions"]) {
             activeSessionCount = sessions.arr("sessions").count

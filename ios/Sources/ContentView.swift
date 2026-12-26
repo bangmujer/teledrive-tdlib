@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import LocalAuthentication
 import QuickLook
@@ -1192,8 +1193,17 @@ private struct SettingsView: View {
                         ZStack {
                             Circle().fill(Color.accentColor.opacity(0.15))
                                 .frame(width: 56, height: 56)
-                            Text(client.profileInitials)
-                                .font(.title3.bold()).foregroundStyle(Color.accentColor)
+                            if let path = client.profilePhotoPath,
+                               let image = UIImage(contentsOfFile: path) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(Circle())
+                            } else {
+                                Text(client.profileInitials)
+                                    .font(.title3.bold()).foregroundStyle(Color.accentColor)
+                            }
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(client.profileName.isEmpty ? "Pengguna Telegram" : client.profileName)

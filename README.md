@@ -9,7 +9,11 @@ upload/download file besar sampai 2 GB.
 - **iOS**: native SwiftUI (`ios/`), TDLib lewat
   [Swiftgram/TDLibFramework](https://github.com/Swiftgram/TDLibFramework) (SPM),
   proyek digenerate XcodeGen, IPA unsigned via GitHub Actions, install via TrollStore.
-- **Android**: native Kotlin (menyusul di `android/`).
+- **Android**: native Kotlin + Jetpack Compose (`android/`), TDLib prebuilt
+  AAR `io.github.tdlib-android:core`, APK debug via GitHub Actions.
+  Fitur dan keamanan cerminan iOS: tab Beranda/Kategori/Transfer/Pengaturan,
+  kredensial terenkripsi Android Keystore, database TDLib terenkripsi,
+  kunci aplikasi biometrik/PIN opsional.
 
 ## Login
 
@@ -32,6 +36,12 @@ upload/download file besar sampai 2 GB.
   Telegram tetap ada), cache download bisa dibersihkan.
 - Upload antre satu per satu (hindari flood wait), batas 2 GB
   divalidasi sebelum kirim, flood wait ditampilkan apa adanya.
+
+## Build Android
+
+Workflow `.github/workflows/build-apk.yml` berjalan di Ubuntu runner:
+setup JDK 17 + Gradle, `gradle -p android assembleDebug`, upload artifact
+`teledrive-debug-apk`. APK debug bisa langsung diinstall untuk tes pribadi.
 
 ## Build iOS
 

@@ -1,0 +1,57 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ipa.yml"
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Resolve Swift packages
+        working-directory: ios
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project TeleDrive.xcodeproj \
+            -scheme TeleDrive
+
+      - name: Archive (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild archive \
+            -project TeleDrive.xcodeproj \
+            -scheme TeleDrive \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/TeleDrive.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/TeleDrive.xcarchive/Products/Applications/TeleDrive.app build/ipa/Payload/
+          (cd build/ipa && zip -qr teledrive-unsigned.ipa Payload)
+          ls -lh build/ipa/teledrive-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teledrive-unsigned-ipa
+          path: ios/build/ipa/teledrive-unsigned.ipa
+          if-no-files-found: error

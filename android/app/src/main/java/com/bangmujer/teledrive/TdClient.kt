@@ -15,6 +15,8 @@ import kotlinx.coroutines.withContext
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -49,7 +51,17 @@ data class TransferItem(
     val size: Long,
     val state: String,
     val progress: Double? = null,
-    val detail: String = ""
+    val detail: String = "",
+    val sourcePath: String? = null,
+    val topicId: Int? = null,
+    val topicName: String? = null,
+    val topicIsGeneral: Boolean? = null
+)
+
+data class VirtualFolder(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val fileIds: List<Long> = emptyList()
 )
 
 sealed interface AuthStage {
@@ -89,6 +101,13 @@ class TdClient(private val context: Context) {
         private set
     var isConnected by mutableStateOf(false)
         private set
+    var favorites by mutableStateOf<Set<Long>>(emptySet())
+        private set
+    var recent by mutableStateOf<Map<Long, Long>>(emptyMap())
+        private set
+    val folders = mutableStateListOf<VirtualFolder>()
+    var keepOffline by mutableStateOf<Set<Long>>(emptySet())
+        private set
 
     private var storageChatId: Long = 0
 
@@ -97,6 +116,8 @@ class TdClient(private val context: Context) {
     val hasApiCredentials: Boolean get() = apiId > 0 && apiHash.isNotEmpty()
 
     init {
+        loadMetadata()
+        loadPersistedTransfers()
         if (hasApiCredentials) {
             stage = AuthStage.Starting
             start()
@@ -252,7 +273,7 @@ class TdClient(private val context: Context) {
                 systemLanguageCode = "id"
                 deviceModel = android.os.Build.MODEL ?: "Android"
                 systemVersion = android.os.Build.VERSION.RELEASE ?: ""
-                applicationVersion = "0.2.0"
+                applicationVersion = "0.3.0"
             })
         } catch (e: Exception) {
             errorText = e.message
@@ -335,6 +356,292 @@ class TdClient(private val context: Context) {
 
     private fun clearStagingUploads() {
         File(context.filesDir, "uploads").deleteRecursively()
+    }
+
+    // MARK: Metadata lokal
+
+    private val metadataFile: File get() = File(context.filesDir, "metadata.json")
+
+    private fun metadataJson(): JSONObject {
+        val recentJson = JSONObject()
+        recent.forEach { (id, time) -> recentJson.put(id.toString(), time) }
+        val foldersJson = JSONArray()
+        folders.forEach { folder ->
+            foldersJson.put(JSONObject().apply {
+                put("id", folder.id)
+                put("name", folder.name)
+                put("fileIds", JSONArray(folder.fileIds))
+            })
+        }
+        return JSONObject().apply {
+            put("version", 1)
+            put("favorites", JSONArray(favorites.toList()))
+            put("recent", recentJson)
+            put("folders", foldersJson)
+            put("keepOffline", JSONArray(keepOffline.toList()))
+        }
+    }
+
+    private fun applyMetadataJson(json: JSONObject) {
+        favorites = json.optJSONArray("favorites")?.let { array ->
+            (0 until array.length()).map { array.getLong(it) }.toSet()
+        } ?: emptySet()
+        val recentJson = json.optJSONObject("recent")
+        recent = if (recentJson == null) emptyMap() else {
+            recentJson.keys().asSequence().mapNotNull { key ->
+                key.toLongOrNull()?.let { it to recentJson.getLong(key) }
+            }.toMap()
+        }
+        folders.clear()
+        json.optJSONArray("folders")?.let { array ->
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val ids = item.optJSONArray("fileIds")?.let { idArray ->
+                    (0 until idArray.length()).map { idArray.getLong(it) }
+                } ?: emptyList()
+                folders.add(
+                    VirtualFolder(
+                        item.optString("id", UUID.randomUUID().toString()),
+                        item.optString("name", "Folder"),
+                        ids
+                    )
+                )
+            }
+        }
+        keepOffline = json.optJSONArray("keepOffline")?.let { array ->
+            (0 until array.length()).map { array.getLong(it) }.toSet()
+        } ?: emptySet()
+    }
+
+    private fun loadMetadata() {
+        try {
+            if (metadataFile.exists()) {
+                applyMetadataJson(JSONObject(metadataFile.readText()))
+            }
+        } catch (e: Exception) {
+            // metadata rusak: mulai kosong, file Telegram tetap aman
+        }
+    }
+
+    private fun saveMetadata() {
+        try {
+            metadataFile.writeText(metadataJson().toString())
+        } catch (e: Exception) {
+            // abaikan
+        }
+    }
+
+    fun toggleFavorite(file: DriveFile) {
+        favorites = if (file.id in favorites) favorites - file.id else favorites + file.id
+        saveMetadata()
+    }
+
+    fun markRecent(file: DriveFile) {
+        recent = recent + (file.id to System.currentTimeMillis() / 1000)
+        saveMetadata()
+    }
+
+    fun createFolder(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        folders.add(VirtualFolder(name = trimmed))
+        saveMetadata()
+    }
+
+    fun renameFolder(folder: VirtualFolder, name: String) {
+        val trimmed = name.trim()
+        val index = folders.indexOfFirst { it.id == folder.id }
+        if (trimmed.isEmpty() || index < 0) return
+        folders[index] = folders[index].copy(name = trimmed)
+        saveMetadata()
+    }
+
+    fun deleteFolder(folder: VirtualFolder) {
+        folders.removeAll { it.id == folder.id }
+        saveMetadata()
+    }
+
+    fun toggleFileInFolder(file: DriveFile, folder: VirtualFolder) {
+        val index = folders.indexOfFirst { it.id == folder.id }
+        if (index < 0) return
+        val current = folders[index]
+        folders[index] = current.copy(
+            fileIds = if (file.id in current.fileIds) current.fileIds - file.id
+                      else current.fileIds + file.id
+        )
+        saveMetadata()
+    }
+
+    fun offlineFile(file: DriveFile): File =
+        File(File(context.filesDir, "offline"), "${file.id}-${file.name}")
+
+    fun effectivePath(file: DriveFile): String? {
+        val offline = offlineFile(file)
+        if (file.id in keepOffline && offline.exists()) return offline.absolutePath
+        return if (file.isDownloaded) file.localPath else null
+    }
+
+    fun toggleKeepOffline(file: DriveFile) {
+        scope.launch {
+            if (file.id in keepOffline) {
+                keepOffline = keepOffline - file.id
+                offlineFile(file).delete()
+                saveMetadata()
+                return@launch
+            }
+            var current = files.firstOrNull { it.id == file.id } ?: file
+            if (!current.isDownloaded) {
+                downloadAndWait(current)
+                current = files.firstOrNull { it.id == file.id } ?: current
+            }
+            val path = current.localPath
+            if (path == null || !current.isDownloaded) {
+                errorText = "File belum terdownload, belum bisa disimpan offline."
+                return@launch
+            }
+            try {
+                val destination = offlineFile(current)
+                destination.parentFile?.mkdirs()
+                withContext(Dispatchers.IO) {
+                    File(path).copyTo(destination, overwrite = true)
+                }
+                keepOffline = keepOffline + file.id
+                saveMetadata()
+                statusText = "Disimpan untuk offline."
+            } catch (e: Exception) {
+                errorText = "Gagal menyimpan offline: ${e.message}"
+            }
+        }
+    }
+
+    val duplicateGroups: List<List<DriveFile>>
+        get() = files.groupBy { "${it.name.lowercase()}|${it.size}|${it.mimeType}" }
+            .values.filter { it.size > 1 }
+            .map { group -> group.sortedByDescending { it.date } }
+            .sortedBy { it.firstOrNull()?.name ?: "" }
+
+    /** Backup metadata saja: tanpa API Hash, OTP, password, atau sesi. */
+    fun exportBackup(uri: Uri) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { output ->
+                        output.write(metadataJson().toString(2).toByteArray())
+                    } ?: throw TdException("File backup tidak bisa ditulis.")
+                }
+                statusText = "Backup metadata tersimpan."
+            } catch (e: Exception) {
+                errorText = "Gagal membuat backup: ${e.message}"
+            }
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        scope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                        ?: throw TdException("File backup tidak bisa dibaca.")
+                }
+                applyMetadataJson(JSONObject(text))
+                saveMetadata()
+                statusText = "Backup metadata dipulihkan."
+            } catch (e: Exception) {
+                errorText = "File backup tidak valid."
+            }
+        }
+    }
+
+    fun deleteBatch(batch: List<DriveFile>) {
+        scope.launch { batch.forEach { deleteAndWait(it) } }
+    }
+
+    fun favoriteBatch(batch: List<DriveFile>, favorite: Boolean) {
+        favorites = if (favorite) favorites + batch.map { it.id }
+                    else favorites - batch.map { it.id }.toSet()
+        saveMetadata()
+    }
+
+    fun downloadBatch(batch: List<DriveFile>) {
+        scope.launch {
+            batch.filter { !it.isDownloaded }.forEach { downloadAndWait(it) }
+        }
+    }
+
+    // MARK: Transfer persisten
+
+    private val transfersFile: File get() = File(context.filesDir, "transfers.json")
+
+    private fun saveTransfers() {
+        try {
+            val array = JSONArray()
+            transfers.forEach { item ->
+                array.put(JSONObject().apply {
+                    put("id", item.id)
+                    put("isUpload", item.isUpload)
+                    put("name", item.name)
+                    put("size", item.size)
+                    put("state", item.state)
+                    put("detail", item.detail)
+                    item.sourcePath?.let { put("sourcePath", it) }
+                    item.topicId?.let { put("topicId", it) }
+                    item.topicName?.let { put("topicName", it) }
+                    item.topicIsGeneral?.let { put("topicIsGeneral", it) }
+                })
+            }
+            transfersFile.writeText(array.toString())
+        } catch (e: Exception) {
+            // abaikan
+        }
+    }
+
+    private fun loadPersistedTransfers() {
+        try {
+            if (!transfersFile.exists()) return
+            val array = JSONArray(transfersFile.readText())
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val state = item.optString("state", "Gagal")
+                transfers.add(
+                    TransferItem(
+                        id = item.optString("id", UUID.randomUUID().toString()),
+                        isUpload = item.optBoolean("isUpload"),
+                        name = item.optString("name", "file"),
+                        size = item.optLong("size"),
+                        state = if (state == "Berjalan" || state == "Mengantre") "Gagal" else state,
+                        detail = if (state == "Berjalan" || state == "Mengantre") {
+                            "Terputus. Pakai Retry untuk mengulang."
+                        } else {
+                            item.optString("detail", "")
+                        },
+                        sourcePath = item.optString("sourcePath").ifEmpty { null },
+                        topicId = if (item.has("topicId")) item.getInt("topicId") else null,
+                        topicName = item.optString("topicName").ifEmpty { null },
+                        topicIsGeneral = if (item.has("topicIsGeneral")) {
+                            item.getBoolean("topicIsGeneral")
+                        } else {
+                            null
+                        }
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            // abaikan
+        }
+    }
+
+    fun retryUpload(item: TransferItem) {
+        val path = item.sourcePath
+        if (!item.isUpload || path == null || !File(path).exists()) {
+            errorText = "File sumber upload sudah tidak ada di HP."
+            return
+        }
+        scope.launch {
+            val topic = DriveTopic(
+                item.topicId ?: 0, item.topicName ?: "General", item.topicIsGeneral ?: true
+            )
+            uploadStaged(File(path), item.name, item.size, topic)
+        }
     }
 
     // MARK: Storage
@@ -533,12 +840,16 @@ class TdClient(private val context: Context) {
     // MARK: Download / upload / delete
 
     fun download(file: DriveFile) {
-        scope.launch {
+        scope.launch { downloadAndWait(file) }
+    }
+
+    suspend fun downloadAndWait(file: DriveFile) {
             val transfer = TransferItem(
                 isUpload = false, name = file.name, size = file.size,
                 state = "Berjalan", progress = 0.0
             )
             transfers.add(0, transfer)
+            saveTransfers()
             try {
                 val response = send(TdApi.DownloadFile().apply {
                     fileId = file.fileId
@@ -553,7 +864,6 @@ class TdClient(private val context: Context) {
                 finishTransfer(transfer.id, "Gagal", e.message ?: "")
                 errorText = e.message
             }
-        }
     }
 
     fun cancelDownload(file: DriveFile) {
@@ -591,11 +901,13 @@ class TdClient(private val context: Context) {
                 state = state, detail = detail,
                 progress = if (state == "Selesai") 1.0 else transfers[index].progress
             )
+            saveTransfers()
         }
     }
 
     fun clearFinishedTransfers() {
         transfers.removeAll { it.state != "Berjalan" && it.state != "Mengantre" }
+        saveTransfers()
     }
 
     /** Antrean upload satu per satu supaya tidak kena flood wait. */
@@ -632,7 +944,9 @@ class TdClient(private val context: Context) {
             errorText = "File melebihi batas 2 GB Telegram."
             return
         }
-        val staging = File(context.filesDir, "uploads").apply { mkdirs() }
+        // Subfolder per transfer: file gagal tidak tertimpa dan bisa di-retry.
+        val staging = File(File(context.filesDir, "uploads"), transfer.id)
+            .apply { mkdirs() }
         val destination = File(staging, displayName)
         try {
             withContext(Dispatchers.IO) {
@@ -645,6 +959,31 @@ class TdClient(private val context: Context) {
             errorText = "Gagal menyiapkan file: ${e.message}"
             return
         }
+        val index = transfers.indexOfFirst { it.id == transfer.id }
+        if (index >= 0) {
+            transfers[index] = transfers[index].copy(
+                sourcePath = destination.absolutePath,
+                topicId = topic?.id, topicName = topic?.name,
+                topicIsGeneral = topic?.isGeneral
+            )
+            saveTransfers()
+        }
+        sendStaged(transfer.id, destination, topic)
+    }
+
+    /** Upload ulang file staging yang sudah ada (retry setelah gagal/terputus). */
+    suspend fun uploadStaged(file: File, name: String, size: Long, topic: DriveTopic?) {
+        val transfer = TransferItem(
+            isUpload = true, name = name, size = size, state = "Berjalan",
+            sourcePath = file.absolutePath, topicId = topic?.id,
+            topicName = topic?.name, topicIsGeneral = topic?.isGeneral
+        )
+        transfers.add(0, transfer)
+        saveTransfers()
+        sendStaged(transfer.id, file, topic)
+    }
+
+    private suspend fun sendStaged(transferId: String, destination: File, topic: DriveTopic?) {
         try {
             val topicId = if (topic != null && !topic.isGeneral) {
                 TdApi.MessageTopicForum().apply { forumTopicId = topic.id }
@@ -667,24 +1006,26 @@ class TdClient(private val context: Context) {
                     }
                 }
             })
-            finishTransfer(transfer.id, "Selesai", "")
+            finishTransfer(transferId, "Selesai", "")
             statusText = "Upload terkirim."
         } catch (e: Exception) {
-            finishTransfer(transfer.id, "Gagal", e.message ?: "")
+            finishTransfer(transferId, "Gagal", e.message ?: "")
             errorText = e.message
         }
     }
 
     fun delete(file: DriveFile) {
-        scope.launch {
-            run {
-                send(TdApi.DeleteMessages().apply {
-                    chatId = storageChatId
-                    messageIds = longArrayOf(file.id)
-                    revoke = true
-                })
-                files.removeAll { it.id == file.id }
-            }
+        scope.launch { deleteAndWait(file) }
+    }
+
+    suspend fun deleteAndWait(file: DriveFile) {
+        run {
+            send(TdApi.DeleteMessages().apply {
+                chatId = storageChatId
+                messageIds = longArrayOf(file.id)
+                revoke = true
+            })
+            files.removeAll { it.id == file.id }
         }
     }
 

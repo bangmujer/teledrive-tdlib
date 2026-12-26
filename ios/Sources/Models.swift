@@ -111,9 +111,9 @@ func categoryFor(name: String, mimeType: String, contentType: String) -> DriveCa
 
 // MARK: - Transfer
 
-struct TransferItem: Identifiable, Hashable {
-    enum Kind: String { case upload = "Upload", download = "Download" }
-    enum State: String {
+struct TransferItem: Identifiable, Hashable, Codable {
+    enum Kind: String, Codable { case upload = "Upload", download = "Download" }
+    enum State: String, Codable {
         case queued = "Mengantre"
         case running = "Berjalan"
         case done = "Selesai"
@@ -127,8 +127,31 @@ struct TransferItem: Identifiable, Hashable {
     var state: State
     var progress: Double?
     var detail: String
+    var sourcePath: String? = nil
+    var topicId: Int? = nil
+    var topicName: String? = nil
+    var topicIsGeneral: Bool? = nil
 
     var sizeText: String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
+}
+
+
+// MARK: - Metadata lokal (folder virtual, favorit, recent, offline)
+
+struct VirtualFolder: Identifiable, Hashable, Codable {
+    var id: UUID = UUID()
+    var name: String
+    var fileIds: [Int64] = []
+}
+
+/// Metadata buatan app, terpisah dari data Telegram. Backup file ini
+/// tidak berisi API Hash, OTP, password, atau sesi TDLib.
+struct LocalMetadata: Codable {
+    var version: Int = 1
+    var favorites: [Int64] = []
+    var recent: [String: Double] = [:]
+    var folders: [VirtualFolder] = []
+    var keepOffline: [Int64] = []
 }

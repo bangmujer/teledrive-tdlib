@@ -9,6 +9,7 @@ struct ContentView: View {
     @EnvironmentObject private var client: TDClient
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("app_lock_enabled") private var appLockEnabled = false
+    @AppStorage("appearance") private var appearance = "system"
     @State private var locked = false
 
     var body: some View {
@@ -63,6 +64,7 @@ struct ContentView: View {
                 }
             }
         }
+        .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
         .onAppear { if appLockEnabled { locked = true } }
         .onChange(of: scenePhase) { phase in
             if phase == .background && appLockEnabled { locked = true }
@@ -259,13 +261,14 @@ private struct MainTabView: View {
     @State private var tab = 0
     @State private var category: DriveCategory = .all
     @State private var topic: DriveTopic?
+    @State private var specialFilter = ""
 
     var body: some View {
         TabView(selection: $tab) {
-            HomeView(category: $category, topic: $topic)
+            HomeView(category: $category, topic: $topic, specialFilter: $specialFilter)
                 .tabItem { Label("Beranda", systemImage: "folder") }
                 .tag(0)
-            CategoryView(tab: $tab, category: $category, topic: $topic)
+            CategoryView(tab: $tab, category: $category, topic: $topic, specialFilter: $specialFilter)
                 .tabItem { Label("Kategori", systemImage: "square.grid.2x2") }
                 .tag(1)
             TransferView()
@@ -291,7 +294,13 @@ private struct HomeView: View {
     @EnvironmentObject private var client: TDClient
     @Binding var category: DriveCategory
     @Binding var topic: DriveTopic?
+    @Binding var specialFilter: String
+    @AppStorage("compact_rows") private var compactRows = false
     @State private var query = ""
+    @State private var advancedFilter = ""
+    @State private var selecting = false
+    @State private var selectedIds: Set<Int64> = []
+    @State private var confirmBatchDelete = false
     @State private var sort: SortMode = .newest
     @State private var grid = false
     @State private var showImporter = false
@@ -304,7 +313,40 @@ private struct HomeView: View {
         var result = client.files
         if category != .all { result = result.filter { $0.category == category } }
         if let topic { result = result.filter { $0.topicId == topic.id } }
+        switch specialFilter {
+        case "favorite":
+            result = result.filter { client.favorites.contains($0.id) }
+        case "recent":
+            result = result.filter { client.recent[$0.id] != nil }
+                .sorted { (client.recent[$0.id] ?? .distantPast) > (client.recent[$1.id] ?? .distantPast) }
+        case "offline":
+            result = result.filter { client.keepOffline.contains($0.id) }
+        case "smart:pdf-big":
+            result = result.filter { $0.name.lowercased().hasSuffix(".pdf") && $0.size > 10_000_000 }
+        case "smart:this-month":
+            let start = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: Date())) ?? Date()
+            result = result.filter { $0.date >= start }
+        case "smart:archive":
+            result = result.filter { $0.category == .archive }
+        case "smart:large":
+            result = result.filter { $0.size > 100_000_000 }
+        default:
+            if specialFilter.hasPrefix("folder:"),
+               let folderId = UUID(uuidString: String(specialFilter.dropFirst(7))),
+               let folder = client.folders.first(where: { $0.id == folderId }) {
+                result = result.filter { folder.fileIds.contains($0.id) }
+            }
+        }
+        switch advancedFilter {
+        case "size-10": result = result.filter { $0.size > 10_000_000 }
+        case "size-100": result = result.filter { $0.size > 100_000_000 }
+        case "ext-pdf": result = result.filter { $0.name.lowercased().hasSuffix(".pdf") }
+        case "ext-zip": result = result.filter { $0.category == .archive }
+        case "downloaded": result = result.filter { $0.isDownloaded }
+        default: break
+        }
         if !query.isEmpty { result = result.filter { $0.name.localizedCaseInsensitiveContains(query) } }
+        if specialFilter == "recent" { return result }
         switch sort {
         case .newest: result.sort { $0.date > $1.date }
         case .oldest: result.sort { $0.date < $1.date }
@@ -322,10 +364,14 @@ private struct HomeView: View {
                 statusHeader
                 categoryChips
                 topicChips
+                specialChips
                 Divider()
                 content
             }
             .navigationTitle("TeleDrive")
+            .safeAreaInset(edge: .bottom) {
+                if selecting { batchBar }
+            }
             .searchable(text: $query, prompt: "Cari file")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -335,6 +381,28 @@ private struct HomeView: View {
                         }
                     } label: { Image(systemName: "arrow.up.arrow.down") }
                         .accessibilityLabel("Urutkan")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Filter lanjutan", selection: $advancedFilter) {
+                            Text("Tanpa filter").tag("")
+                            Text("Ukuran > 10 MB").tag("size-10")
+                            Text("Ukuran > 100 MB").tag("size-100")
+                            Text("Hanya PDF").tag("ext-pdf")
+                            Text("Hanya arsip").tag("ext-zip")
+                            Text("Sudah terdownload").tag("downloaded")
+                        }
+                    } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                        .accessibilityLabel("Filter lanjutan")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        selecting.toggle()
+                        if !selecting { selectedIds = [] }
+                    } label: {
+                        Image(systemName: selecting ? "checkmark.circle.fill" : "checkmark.circle")
+                    }
+                    .accessibilityLabel(selecting ? "Selesai memilih" : "Pilih banyak file")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { grid.toggle() } label: {
@@ -377,6 +445,58 @@ private struct HomeView: View {
             } message: {
                 Text(pendingDelete?.name ?? "")
             }
+        }
+    }
+
+    private func tapFile(_ file: DriveFile) {
+        if selecting {
+            if selectedIds.contains(file.id) { selectedIds.remove(file.id) }
+            else { selectedIds.insert(file.id) }
+        } else {
+            client.markRecent(file)
+            selected = file
+        }
+    }
+
+    private var batchFiles: [DriveFile] {
+        client.files.filter { selectedIds.contains($0.id) }
+    }
+
+    private var batchBar: some View {
+        HStack(spacing: 4) {
+            Text("\(selectedIds.count) dipilih").font(.subheadline)
+            Spacer()
+            Button("Favorit") { client.favoriteBatch(batchFiles, favorite: true) }
+            Button("Download") { Task { await client.downloadBatch(batchFiles) } }
+            Button("Hapus", role: .destructive) { confirmBatchDelete = true }
+                .disabled(selectedIds.isEmpty)
+            Button("Selesai") { selecting = false; selectedIds = [] }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(.bar)
+        .confirmationDialog("Hapus \(selectedIds.count) file dari Telegram?",
+                            isPresented: $confirmBatchDelete, titleVisibility: .visible) {
+            Button("Hapus", role: .destructive) {
+                let batch = batchFiles
+                Task { await client.deleteBatch(batch) }
+                selecting = false
+                selectedIds = []
+            }
+            Button("Batal", role: .cancel) {}
+        }
+    }
+
+    private var specialChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip(title: "Semua", active: specialFilter.isEmpty) { specialFilter = "" }
+                chip(title: "Favorit", active: specialFilter == "favorite") { specialFilter = "favorite" }
+                chip(title: "Terakhir Dibuka", active: specialFilter == "recent") { specialFilter = "recent" }
+                chip(title: "Offline", active: specialFilter == "offline") { specialFilter = "offline" }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 4)
         }
     }
 
@@ -429,15 +549,36 @@ private struct HomeView: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 12) {
                     ForEach(visible) { file in
-                        Button { selected = file } label: { GridCell(file: file) }
-                            .buttonStyle(.plain)
+                        Button { tapFile(file) } label: {
+                            GridCell(file: file)
+                                .overlay(alignment: .topTrailing) {
+                                    if selecting {
+                                        Image(systemName: selectedIds.contains(file.id)
+                                              ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(Color.accentColor)
+                                            .padding(6)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding()
             }
         } else {
             List(visible) { file in
-                Button { selected = file } label: { FileRow(file: file) }
+                Button { tapFile(file) } label: {
+                    HStack(spacing: 10) {
+                        if selecting {
+                            Image(systemName: selectedIds.contains(file.id)
+                                  ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        FileRow(file: file, compact: compactRows,
+                                isFavorite: client.favorites.contains(file.id),
+                                isOffline: client.keepOffline.contains(file.id))
+                    }
+                }
                     .buttonStyle(.plain)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) { pendingDelete = file } label: {
@@ -445,8 +586,12 @@ private struct HomeView: View {
                         }
                     }
                     .contextMenu {
-                        Button { selected = file } label: {
+                        Button { tapFile(file) } label: {
                             Label("Detail", systemImage: "info.circle")
+                        }
+                        Button { client.toggleFavorite(file) } label: {
+                            Label(client.favorites.contains(file.id) ? "Hapus Favorit" : "Favorit",
+                                  systemImage: "star")
                         }
                         if !file.isDownloaded {
                             Button { Task { await client.download(file) } } label: {
@@ -503,6 +648,9 @@ private struct HomeView: View {
 
 private struct FileRow: View {
     let file: DriveFile
+    var compact: Bool = false
+    var isFavorite: Bool = false
+    var isOffline: Bool = false
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: file.category.icon)
@@ -520,13 +668,21 @@ private struct FileRow: View {
                 }
             }
             Spacer()
+            if isFavorite {
+                Image(systemName: "star.fill").foregroundStyle(.yellow)
+                    .accessibilityLabel("Favorit")
+            }
+            if isOffline {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(.green)
+                    .accessibilityLabel("Tersimpan offline")
+            }
             if file.isDownloaded {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Color.accentColor)
                     .accessibilityLabel("Sudah terdownload")
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, compact ? 1 : 4)
         .contentShape(Rectangle())
     }
 }
@@ -555,14 +711,49 @@ private struct CategoryView: View {
     @Binding var tab: Int
     @Binding var category: DriveCategory
     @Binding var topic: DriveTopic?
+    @Binding var specialFilter: String
+    @State private var newFolderName = ""
+    @State private var showNewFolder = false
+    @State private var renamingFolder: VirtualFolder?
+    @State private var renameText = ""
+    @State private var showDuplicates = false
+
+    private func open(filter: String) {
+        specialFilter = filter
+        category = .all
+        topic = nil
+        tab = 0
+    }
 
     var body: some View {
         NavigationStack {
             List {
+                Section("Ringkasan Storage") {
+                    LabeledContent("Total file", value: "\(client.files.count)")
+                    LabeledContent("Total ukuran",
+                                   value: ByteCountFormatter.string(
+                                       fromByteCount: client.files.reduce(0) { $0 + $1.size },
+                                       countStyle: .file))
+                    LabeledContent("Terdownload",
+                                   value: "\(client.files.filter { $0.isDownloaded }.count)")
+                    LabeledContent("Favorit", value: "\(client.favorites.count)")
+                    LabeledContent("Offline", value: "\(client.keepOffline.count)")
+                    Button {
+                        showDuplicates = true
+                    } label: {
+                        HStack {
+                            Label("File Duplikat", systemImage: "doc.on.doc")
+                            Spacer()
+                            Text("\(client.duplicateGroups.count) grup")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("Kategori") {
                     ForEach(DriveCategory.allCases.filter { $0 != .all }) { item in
                         Button {
                             category = item
+                            specialFilter = ""
                             tab = 0
                         } label: {
                             HStack(spacing: 12) {
@@ -584,6 +775,7 @@ private struct CategoryView: View {
                         Button {
                             topic = item
                             category = .all
+                            specialFilter = ""
                             tab = 0
                         } label: {
                             HStack {
@@ -596,8 +788,147 @@ private struct CategoryView: View {
                         }
                     }
                 }
+                Section {
+                    ForEach(client.folders) { folder in
+                        Button {
+                            open(filter: "folder:\(folder.id.uuidString)")
+                        } label: {
+                            HStack {
+                                Label(folder.name, systemImage: "folder")
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text("\(folder.fileIds.count)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                client.deleteFolder(folder)
+                            } label: { Label("Hapus", systemImage: "trash") }
+                            Button {
+                                renamingFolder = folder
+                                renameText = folder.name
+                            } label: { Label("Ubah Nama", systemImage: "pencil") }
+                        }
+                    }
+                    Button {
+                        showNewFolder = true
+                    } label: {
+                        Label("Folder Virtual Baru", systemImage: "folder.badge.plus")
+                    }
+                } header: {
+                    Text("Folder Virtual")
+                } footer: {
+                    Text("Folder virtual hanya ada di HP ini, tidak tersinkron ke perangkat lain. Backup metadata di Pengaturan supaya tidak hilang.")
+                }
+                Section("Smart Collection") {
+                    smartRow("PDF > 10 MB", icon: "doc.text", filter: "smart:pdf-big")
+                    smartRow("Bulan Ini", icon: "calendar", filter: "smart:this-month")
+                    smartRow("Semua Arsip", icon: "archivebox", filter: "smart:archive")
+                    smartRow("File Besar > 100 MB", icon: "externaldrive", filter: "smart:large")
+                    smartRow("Favorit", icon: "star", filter: "favorite")
+                    smartRow("Terakhir Dibuka", icon: "clock", filter: "recent")
+                    smartRow("Offline", icon: "arrow.down.circle", filter: "offline")
+                }
             }
             .navigationTitle("Kategori")
+            .alert("Folder Virtual Baru", isPresented: $showNewFolder) {
+                TextField("Nama folder", text: $newFolderName)
+                Button("Buat") {
+                    client.createFolder(name: newFolderName)
+                    newFolderName = ""
+                }
+                Button("Batal", role: .cancel) { newFolderName = "" }
+            }
+            .alert("Ubah Nama Folder", isPresented: Binding(
+                get: { renamingFolder != nil },
+                set: { if !$0 { renamingFolder = nil } }
+            )) {
+                TextField("Nama folder", text: $renameText)
+                Button("Simpan") {
+                    if let renamingFolder {
+                        client.renameFolder(renamingFolder, name: renameText)
+                    }
+                    renamingFolder = nil
+                }
+                Button("Batal", role: .cancel) { renamingFolder = nil }
+            }
+            .sheet(isPresented: $showDuplicates) {
+                DuplicatesView().environmentObject(client)
+            }
+        }
+    }
+
+    private func smartRow(_ title: String, icon: String, filter: String) -> some View {
+        Button {
+            open(filter: filter)
+        } label: {
+            Label(title, systemImage: icon).foregroundStyle(.primary)
+        }
+    }
+}
+
+private struct DuplicatesView: View {
+    @EnvironmentObject private var client: TDClient
+    @Environment(\.dismiss) private var dismiss
+    @State private var pendingDelete: DriveFile?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if client.duplicateGroups.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 40)).foregroundStyle(.green)
+                        Text("Tidak ada duplikat").font(.headline)
+                        Text("Tidak ditemukan file dengan nama, ukuran, dan tipe yang sama.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding()
+                } else {
+                    List {
+                        ForEach(Array(client.duplicateGroups.enumerated()), id: \.offset) { _, group in
+                            Section(group.first?.name ?? "Duplikat") {
+                                ForEach(group) { file in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(file.sizeText).font(.subheadline)
+                                            Text(file.date.formatted(date: .abbreviated, time: .shortened))
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Button(role: .destructive) {
+                                            pendingDelete = file
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("File Duplikat")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Tutup") { dismiss() }
+                }
+            }
+            .confirmationDialog("Hapus salinan ini dari Telegram?",
+                                isPresented: Binding(get: { pendingDelete != nil },
+                                                     set: { if !$0 { pendingDelete = nil } }),
+                                titleVisibility: .visible) {
+                Button("Hapus", role: .destructive) {
+                    if let pendingDelete { Task { await client.delete(pendingDelete) } }
+                    pendingDelete = nil
+                }
+                Button("Batal", role: .cancel) { pendingDelete = nil }
+            } message: {
+                Text(pendingDelete?.name ?? "")
+            }
         }
     }
 }
@@ -639,6 +970,13 @@ private struct TransferView: View {
                             if !item.detail.isEmpty {
                                 Text(item.detail).font(.caption).foregroundStyle(.red)
                             }
+                            if item.kind == .upload, item.state == .failed,
+                               item.sourcePath != nil {
+                                Button("Retry Upload") {
+                                    Task { await client.retryUpload(item) }
+                                }
+                                .font(.subheadline)
+                            }
                         }
                         .padding(.vertical, 2)
                     }
@@ -662,6 +1000,10 @@ private struct TransferView: View {
 private struct SettingsView: View {
     @EnvironmentObject private var client: TDClient
     @AppStorage("app_lock_enabled") private var appLockEnabled = false
+    @AppStorage("appearance") private var appearance = "system"
+    @AppStorage("compact_rows") private var compactRows = false
+    @State private var showBackupImporter = false
+    @State private var backupURL: URL?
     @State private var confirmClearCache = false
     @State private var confirmLogout = false
     @State private var confirmWipe = false
@@ -715,12 +1057,68 @@ private struct SettingsView: View {
                 } footer: {
                     Text("Keluar menghapus sesi dan data lokal di HP ini. File di grup Telegram tetap ada.")
                 }
+                Section("Kesehatan Storage") {
+                    LabeledContent("Total file", value: "\(client.files.count)")
+                    LabeledContent("Terdownload",
+                                   value: "\(client.files.filter { $0.isDownloaded }.count)")
+                    LabeledContent("Grup duplikat", value: "\(client.duplicateGroups.count)")
+                    LabeledContent("Folder virtual", value: "\(client.folders.count)")
+                    Button {
+                        Task { await client.loadStorage() }
+                    } label: {
+                        Label("Periksa Ulang dari Telegram", systemImage: "stethoscope")
+                    }
+                    ForEach(DriveCategory.allCases.filter { $0 != .all }) { item in
+                        let downloaded = client.files.filter { $0.category == item && $0.isDownloaded }
+                        if !downloaded.isEmpty {
+                            LabeledContent("Cache \(item.rawValue)",
+                                           value: ByteCountFormatter.string(
+                                               fromByteCount: downloaded.reduce(0) { $0 + $1.size },
+                                               countStyle: .file))
+                        }
+                    }
+                }
+                Section {
+                    Button {
+                        backupURL = client.exportBackup()
+                    } label: {
+                        Label("Buat File Backup Metadata", systemImage: "square.and.arrow.up")
+                    }
+                    if let backupURL {
+                        ShareLink(item: backupURL) {
+                            Label("Bagikan Backup", systemImage: "doc.badge.arrow.up")
+                        }
+                    }
+                    Button {
+                        showBackupImporter = true
+                    } label: {
+                        Label("Pulihkan dari Backup", systemImage: "square.and.arrow.down")
+                    }
+                } header: {
+                    Text("Backup Metadata")
+                } footer: {
+                    Text("Backup berisi folder virtual, favorit, riwayat terakhir dibuka, dan tanda offline. Tidak berisi API Hash, OTP, password, atau sesi Telegram.")
+                }
+                Section("Tampilan") {
+                    Picker("Tema", selection: $appearance) {
+                        Text("Ikut Sistem").tag("system")
+                        Text("Terang").tag("light")
+                        Text("Gelap").tag("dark")
+                    }
+                    Toggle("Baris Kompak", isOn: $compactRows)
+                }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: "0.2.0")
+                    LabeledContent("Versi", value: "0.3.0")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }
             .navigationTitle("Pengaturan")
+            .fileImporter(isPresented: $showBackupImporter,
+                          allowedContentTypes: [.json]) { result in
+                if case .success(let url) = result {
+                    client.importBackup(from: url)
+                }
+            }
             .confirmationDialog("Bersihkan cache download?",
                                 isPresented: $confirmClearCache, titleVisibility: .visible) {
                 Button("Bersihkan", role: .destructive) {
@@ -847,6 +1245,12 @@ private struct FileDetailView: View {
                             LabeledContent("Tipe", value: live.mimeType)
                         }
                         LabeledContent("ID pesan", value: "\(live.id)")
+                        LabeledContent("ID file TDLib", value: "\(live.fileId)")
+                        LabeledContent("Topic",
+                                       value: client.topics.first(where: { $0.id == live.topicId })?.name ?? "General")
+                        LabeledContent("Status lokal",
+                                       value: client.keepOffline.contains(live.id) ? "Offline"
+                                           : live.isDownloaded ? "Terdownload" : "Belum terdownload")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -860,7 +1264,44 @@ private struct FileDetailView: View {
                         .buttonStyle(.bordered)
                     }
 
-                    if live.isDownloaded, let path = live.localPath {
+                    HStack(spacing: 10) {
+                        Button {
+                            client.toggleFavorite(live)
+                        } label: {
+                            Label(client.favorites.contains(live.id) ? "Favorit" : "Jadikan Favorit",
+                                  systemImage: client.favorites.contains(live.id) ? "star.fill" : "star")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        Button {
+                            Task { await client.toggleKeepOffline(live) }
+                        } label: {
+                            Label(client.keepOffline.contains(live.id) ? "Offline Aktif" : "Simpan Offline",
+                                  systemImage: "arrow.down.circle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    if !client.folders.isEmpty {
+                        Menu {
+                            ForEach(client.folders) { folder in
+                                Button {
+                                    client.toggleFile(live, in: folder)
+                                } label: {
+                                    Label(folder.name,
+                                          systemImage: folder.fileIds.contains(live.id)
+                                              ? "checkmark.circle.fill" : "folder")
+                                }
+                            }
+                        } label: {
+                            Label("Folder Virtual", systemImage: "folder")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    if let path = client.effectivePath(for: live) {
                         Button {
                             showPreview = true
                         } label: {
@@ -912,7 +1353,7 @@ private struct FileDetailView: View {
                 Text(live.name)
             }
             .sheet(isPresented: $showPreview) {
-                if let path = live.localPath {
+                if let path = client.effectivePath(for: live) {
                     QuickLookPreview(url: URL(fileURLWithPath: path))
                         .ignoresSafeArea()
                 }
@@ -923,7 +1364,7 @@ private struct FileDetailView: View {
 
     @ViewBuilder
     private var preview: some View {
-        if live.category == .image, live.isDownloaded, let path = live.localPath,
+        if live.category == .image, let path = client.effectivePath(for: live),
            let image = UIImage(contentsOfFile: path) {
             Image(uiImage: image)
                 .resizable().scaledToFit()

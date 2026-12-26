@@ -51,3 +51,17 @@ codesign, kemas `.app` jadi IPA unsigned, upload sebagai artifact
 `teledrive-unsigned-ipa`.
 
 MIT © 2026 MJR
+
+## Fitur v0.3.0 (iOS + Android)
+
+- Folder virtual lokal + Smart Collection (PDF besar, bulan ini, arsip,
+  file besar, favorit, terakhir dibuka, offline). Folder virtual hanya
+  ada di HP itu, tidak tersinkron antarperangkat.
+- Favorit, Terakhir Dibuka, Keep Offline (salinan dikelola app, aman dari
+  pembersihan cache TDLib).
+- Kesehatan Storage + deteksi duplikat (nama+ukuran+tipe sama).
+- Backup/restore metadata lokal (tanpa kredensial/sesi).
+- Multi-select: favorit/download/hapus massal.
+- Transfer persisten: upload gagal/terputus bisa di-retry dari file staging.
+- Filter lanjutan (ukuran, PDF, arsip, terdownload), tema terang/gelap,
+  baris kompak, metadata inspector di detail file.

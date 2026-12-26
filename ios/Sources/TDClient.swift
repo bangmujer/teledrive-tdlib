@@ -15,6 +15,10 @@ final class TDClient: ObservableObject {
     @Published var transfers: [TransferItem] = []
     @Published var connectionText = "Menghubungkan…"
     @Published var isConnected = false
+    @Published var favorites: Set<Int64> = []
+    @Published var recent: [Int64: Date] = [:]
+    @Published var folders: [VirtualFolder] = []
+    @Published var keepOffline: Set<Int64> = []
 
     private(set) var storageChatId: Int64 = 0
     private var clientId: Int32 = 0
@@ -29,6 +33,8 @@ final class TDClient: ObservableObject {
 
     init() {
         migrateCredentialsFromDefaults()
+        loadMetadata()
+        loadPersistedTransfers()
         if hasApiCredentials {
             stage = .starting
             start()
@@ -206,7 +212,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.2.0",
+                "application_version": "0.3.0",
             ])
         } catch {
             errorText = error.localizedDescription
@@ -310,6 +316,229 @@ final class TDClient: ObservableObject {
     private func run(_ work: () async throws -> Void) async {
         errorText = nil
         do { try await work() } catch { errorText = error.localizedDescription }
+    }
+
+    // MARK: - Metadata lokal
+
+    private var metadataURL: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return support.appendingPathComponent("metadata.json")
+    }
+
+    private func loadMetadata() {
+        guard let data = try? Data(contentsOf: metadataURL),
+              let decoded = try? JSONDecoder().decode(LocalMetadata.self, from: data)
+        else { return }
+        favorites = Set(decoded.favorites)
+        recent = Dictionary(uniqueKeysWithValues: decoded.recent.compactMap { key, value in
+            Int64(key).map { ($0, Date(timeIntervalSince1970: value)) }
+        })
+        folders = decoded.folders
+        keepOffline = Set(decoded.keepOffline)
+    }
+
+    private func saveMetadata() {
+        let metadata = LocalMetadata(
+            favorites: Array(favorites),
+            recent: Dictionary(uniqueKeysWithValues: recent.map { (String($0.key), $0.value.timeIntervalSince1970) }),
+            folders: folders,
+            keepOffline: Array(keepOffline)
+        )
+        if let data = try? JSONEncoder().encode(metadata) {
+            try? data.write(to: metadataURL, options: .atomic)
+        }
+    }
+
+    func toggleFavorite(_ file: DriveFile) {
+        if favorites.contains(file.id) { favorites.remove(file.id) }
+        else { favorites.insert(file.id) }
+        saveMetadata()
+    }
+
+    func markRecent(_ file: DriveFile) {
+        recent[file.id] = Date()
+        saveMetadata()
+    }
+
+    func createFolder(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        folders.append(VirtualFolder(name: trimmed))
+        saveMetadata()
+    }
+
+    func renameFolder(_ folder: VirtualFolder, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty,
+              let index = folders.firstIndex(where: { $0.id == folder.id }) else { return }
+        folders[index].name = trimmed
+        saveMetadata()
+    }
+
+    func deleteFolder(_ folder: VirtualFolder) {
+        folders.removeAll { $0.id == folder.id }
+        saveMetadata()
+    }
+
+    func toggleFile(_ file: DriveFile, in folder: VirtualFolder) {
+        guard let index = folders.firstIndex(where: { $0.id == folder.id }) else { return }
+        if folders[index].fileIds.contains(file.id) {
+            folders[index].fileIds.removeAll { $0 == file.id }
+        } else {
+            folders[index].fileIds.append(file.id)
+        }
+        saveMetadata()
+    }
+
+    /// Salinan offline dikelola app sendiri, terpisah dari cache TDLib,
+    /// jadi tidak ikut terhapus saat cache dibersihkan.
+    func offlineURL(for file: DriveFile) -> URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = support.appendingPathComponent("offline", isDirectory: true)
+        return dir.appendingPathComponent("\(file.id)-\(file.name)")
+    }
+
+    func effectivePath(for file: DriveFile) -> String? {
+        let offline = offlineURL(for: file).path
+        if keepOffline.contains(file.id), FileManager.default.fileExists(atPath: offline) {
+            return offline
+        }
+        return file.isDownloaded ? file.localPath : nil
+    }
+
+    func toggleKeepOffline(_ file: DriveFile) async {
+        if keepOffline.contains(file.id) {
+            keepOffline.remove(file.id)
+            try? FileManager.default.removeItem(at: offlineURL(for: file))
+            saveMetadata()
+            return
+        }
+        var current = files.first(where: { $0.id == file.id }) ?? file
+        if !current.isDownloaded {
+            await download(current)
+            current = files.first(where: { $0.id == file.id }) ?? current
+        }
+        guard let path = current.localPath, current.isDownloaded else {
+            errorText = "File belum terdownload, belum bisa disimpan offline."
+            return
+        }
+        let destination = offlineURL(for: current)
+        try? FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: destination)
+        do {
+            try FileManager.default.copyItem(atPath: path, toPath: destination.path)
+            keepOffline.insert(file.id)
+            saveMetadata()
+            statusText = "Disimpan untuk offline."
+        } catch {
+            errorText = "Gagal menyimpan offline: \(error.localizedDescription)"
+        }
+    }
+
+    /// Grup file yang kemungkinan duplikat: nama + ukuran + tipe sama.
+    var duplicateGroups: [[DriveFile]] {
+        let grouped = Dictionary(grouping: files) { "\($0.name.lowercased())|\($0.size)|\($0.mimeType)" }
+        return grouped.values.filter { $0.count > 1 }
+            .map { $0.sorted { $0.date > $1.date } }
+            .sorted { ($0.first?.name ?? "") < ($1.first?.name ?? "") }
+    }
+
+    // MARK: Backup / restore metadata (tanpa kredensial)
+
+    func exportBackup() -> URL? {
+        let metadata = LocalMetadata(
+            favorites: Array(favorites),
+            recent: Dictionary(uniqueKeysWithValues: recent.map { (String($0.key), $0.value.timeIntervalSince1970) }),
+            folders: folders,
+            keepOffline: Array(keepOffline)
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(metadata) else { return nil }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("teledrive-backup.json")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    func importBackup(from url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let decoded = try JSONDecoder().decode(LocalMetadata.self, from: data)
+            favorites = Set(decoded.favorites)
+            recent = Dictionary(uniqueKeysWithValues: decoded.recent.compactMap { key, value in
+                Int64(key).map { ($0, Date(timeIntervalSince1970: value)) }
+            })
+            folders = decoded.folders
+            keepOffline = Set(decoded.keepOffline)
+            saveMetadata()
+            statusText = "Backup metadata dipulihkan."
+        } catch {
+            errorText = "File backup tidak valid."
+        }
+    }
+
+    // MARK: Batch
+
+    func deleteBatch(_ batch: [DriveFile]) async {
+        for file in batch { await delete(file) }
+    }
+
+    func favoriteBatch(_ batch: [DriveFile], favorite: Bool) {
+        for file in batch {
+            if favorite { favorites.insert(file.id) } else { favorites.remove(file.id) }
+        }
+        saveMetadata()
+    }
+
+    func downloadBatch(_ batch: [DriveFile]) async {
+        for file in batch where !file.isDownloaded { await download(file) }
+    }
+
+    // MARK: Transfer persisten + retry upload
+
+    private var transfersURL: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return support.appendingPathComponent("transfers.json")
+    }
+
+    private func saveTransfers() {
+        if let data = try? JSONEncoder().encode(transfers) {
+            try? data.write(to: transfersURL, options: .atomic)
+        }
+    }
+
+    private func loadPersistedTransfers() {
+        guard let data = try? Data(contentsOf: transfersURL),
+              let decoded = try? JSONDecoder().decode([TransferItem].self, from: data)
+        else { return }
+        transfers = decoded.map { item in
+            var copy = item
+            if copy.state == .running || copy.state == .queued {
+                copy.state = .failed
+                copy.detail = "Terputus. Pakai Retry untuk mengulang."
+            }
+            return copy
+        }
+    }
+
+    func retryUpload(_ item: TransferItem) async {
+        guard item.kind == .upload, let path = item.sourcePath,
+              FileManager.default.fileExists(atPath: path) else {
+            errorText = "File sumber upload sudah tidak ada di HP."
+            return
+        }
+        let topic = DriveTopic(id: item.topicId ?? 0,
+                               name: item.topicName ?? "General",
+                               isGeneral: item.topicIsGeneral ?? true)
+        await uploadStaged(path: path, name: item.name, size: item.size, topic: topic)
     }
 
     // MARK: - Storage chat
@@ -514,10 +743,12 @@ final class TDClient: ObservableObject {
         transfers[index].state = state
         transfers[index].detail = detail
         if state == .done { transfers[index].progress = 1 }
+        saveTransfers()
     }
 
     func clearFinishedTransfers() {
         transfers.removeAll { $0.state == .done || $0.state == .failed || $0.state == .cancelled }
+        saveTransfers()
     }
 
     private func applyFileUpdate(_ file: TDObject) {
@@ -570,7 +801,10 @@ final class TDClient: ObservableObject {
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
         // Salin ke folder app supaya TDLib bisa membacanya selama upload.
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        // Subfolder per transfer: file gagal tidak tertimpa upload lain
+        // dan tetap bisa di-retry setelah app ditutup.
         let staging = support.appendingPathComponent("uploads", isDirectory: true)
+            .appendingPathComponent(transferId.uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         let destination = staging.appendingPathComponent(fileURL.lastPathComponent)
         try? FileManager.default.removeItem(at: destination)
@@ -581,6 +815,29 @@ final class TDClient: ObservableObject {
             errorText = "Gagal menyiapkan file: \(error.localizedDescription)"
             return
         }
+        if let index = transfers.firstIndex(where: { $0.id == transferId }) {
+            transfers[index].sourcePath = destination.path
+            transfers[index].topicId = topic?.id
+            transfers[index].topicName = topic?.name
+            transfers[index].topicIsGeneral = topic?.isGeneral
+            saveTransfers()
+        }
+        await sendStaged(transferId: transferId, path: destination.path, topic: topic)
+    }
+
+    /// Upload ulang file staging yang sudah ada (retry setelah gagal/terputus).
+    func uploadStaged(path: String, name: String, size: Int64, topic: DriveTopic?) async {
+        let transferId = UUID()
+        transfers.insert(TransferItem(id: transferId, kind: .upload, name: name,
+                                      size: size, state: .running, progress: nil,
+                                      detail: "", sourcePath: path,
+                                      topicId: topic?.id, topicName: topic?.name,
+                                      topicIsGeneral: topic?.isGeneral), at: 0)
+        saveTransfers()
+        await sendStaged(transferId: transferId, path: path, topic: topic)
+    }
+
+    private func sendStaged(transferId: UUID, path: String, topic: DriveTopic?) async {
         var payload: TDObject = [
             "@type": "sendMessage",
             "chat_id": storageChatId,
@@ -588,7 +845,7 @@ final class TDClient: ObservableObject {
                 "@type": "inputMessageDocument",
                 "document": [
                     "@type": "inputDocument",
-                    "document": ["@type": "inputFileLocal", "path": destination.path],
+                    "document": ["@type": "inputFileLocal", "path": path],
                     "disable_content_type_detection": false,
                 ],
                 "caption": ["@type": "formattedText", "text": "", "entities": [Any]()],

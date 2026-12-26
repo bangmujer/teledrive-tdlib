@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
@@ -115,6 +116,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+object UiState {
+    var themeMode by mutableStateOf("system")
+    var compactRows by mutableStateOf(false)
+}
+
 class MainActivity : FragmentActivity() {
     private val lockedState = mutableStateOf(false)
 
@@ -122,6 +128,8 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
         lockedState.value = prefs.getBoolean("app_lock_enabled", false)
+        UiState.themeMode = prefs.getString("appearance", "system") ?: "system"
+        UiState.compactRows = prefs.getBoolean("compact_rows", false)
         val client = TdClient(applicationContext)
         setContent {
             TeleDriveTheme {
@@ -141,7 +149,11 @@ class MainActivity : FragmentActivity() {
 
 @Composable
 private fun TeleDriveTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+    val dark = when (UiState.themeMode) {
+        "light" -> false
+        "dark" -> true
+        else -> isSystemInDarkTheme()
+    }
     val colors = if (dark) {
         darkColorScheme(primary = Color(0xFF90CAF9))
     } else {
@@ -409,6 +421,7 @@ private fun MainTabs(client: TdClient) {
     var tab by remember { mutableStateOf(0) }
     var category by remember { mutableStateOf(DriveCategory.ALL) }
     var topic by remember { mutableStateOf<DriveTopic?>(null) }
+    var specialFilter by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<DriveFile?>(null) }
 
     val liveSelected = selected?.let { sel -> client.files.firstOrNull { it.id == sel.id } ?: sel }
@@ -455,12 +468,19 @@ private fun MainTabs(client: TdClient) {
     ) { padding ->
         Box(modifier = Modifier.padding(padding)) {
             when (tab) {
-                0 -> HomeScreen(client, category, { category = it }, topic, { topic = it }) {
+                0 -> HomeScreen(
+                    client, category, { category = it }, topic, { topic = it },
+                    specialFilter, { specialFilter = it }
+                ) {
+                    client.markRecent(it)
                     selected = it
                 }
-                1 -> CategoryScreen(client, { category = it; tab = 0 }, {
-                    topic = it; category = DriveCategory.ALL; tab = 0
-                })
+                1 -> CategoryScreen(
+                    client,
+                    { category = it; specialFilter = ""; tab = 0 },
+                    { topic = it; category = DriveCategory.ALL; specialFilter = ""; tab = 0 },
+                    { specialFilter = it; category = DriveCategory.ALL; topic = null; tab = 0 }
+                )
                 2 -> TransferScreen(client)
                 else -> SettingsScreen(client)
             }
@@ -475,12 +495,19 @@ private fun HomeScreen(
     setCategory: (DriveCategory) -> Unit,
     topic: DriveTopic?,
     setTopic: (DriveTopic?) -> Unit,
+    specialFilter: String,
+    setSpecialFilter: (String) -> Unit,
     openDetail: (DriveFile) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(SortMode.NEWEST) }
     var grid by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
+    var advancedMenu by remember { mutableStateOf(false) }
+    var advancedFilter by remember { mutableStateOf("") }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<DriveFile?>(null) }
     var pendingUploads by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var showUpload by remember { mutableStateOf(false) }
@@ -494,14 +521,56 @@ private fun HomeScreen(
         }
     }
 
-    val visible = remember(client.files.toList(), category, topic, query, sort) {
+    val visible = remember(
+        client.files.toList(), category, topic, query, sort, specialFilter,
+        advancedFilter, client.favorites, client.recent, client.keepOffline,
+        client.folders.toList()
+    ) {
         var result = client.files.toList()
         if (category != DriveCategory.ALL) result = result.filter { it.category == category }
         if (topic != null) result = result.filter { it.topicId == topic.id }
+        when (specialFilter) {
+            "favorite" -> result = result.filter { it.id in client.favorites }
+            "recent" -> result = result.filter { client.recent.containsKey(it.id) }
+                .sortedByDescending { client.recent[it.id] ?: 0 }
+            "offline" -> result = result.filter { it.id in client.keepOffline }
+            "smart:pdf-big" -> result = result.filter {
+                it.name.lowercase().endsWith(".pdf") && it.size > 10_000_000
+            }
+            "smart:this-month" -> {
+                val calendar = java.util.Calendar.getInstance()
+                calendar.set(java.util.Calendar.DAY_OF_MONTH, 1)
+                calendar.set(java.util.Calendar.HOUR_OF_DAY, 0)
+                calendar.set(java.util.Calendar.MINUTE, 0)
+                calendar.set(java.util.Calendar.SECOND, 0)
+                val start = calendar.timeInMillis / 1000
+                result = result.filter { it.date >= start }
+            }
+            "smart:archive" -> result = result.filter { it.category == DriveCategory.ARCHIVE }
+            "smart:large" -> result = result.filter { it.size > 100_000_000 }
+            else -> {
+                if (specialFilter.startsWith("folder:")) {
+                    val folderId = specialFilter.removePrefix("folder:")
+                    val folder = client.folders.firstOrNull { it.id == folderId }
+                    if (folder != null) {
+                        result = result.filter { it.id in folder.fileIds }
+                    }
+                }
+            }
+        }
+        when (advancedFilter) {
+            "size-10" -> result = result.filter { it.size > 10_000_000 }
+            "size-100" -> result = result.filter { it.size > 100_000_000 }
+            "ext-pdf" -> result = result.filter { it.name.lowercase().endsWith(".pdf") }
+            "ext-zip" -> result = result.filter { it.category == DriveCategory.ARCHIVE }
+            "downloaded" -> result = result.filter { it.isDownloaded }
+        }
         if (query.isNotEmpty()) {
             result = result.filter { it.name.contains(query, ignoreCase = true) }
         }
-        when (sort) {
+        if (specialFilter == "recent") {
+            result
+        } else when (sort) {
             SortMode.NEWEST -> result.sortedByDescending { it.date }
             SortMode.OLDEST -> result.sortedBy { it.date }
             SortMode.NAME_ASC -> result.sortedBy { it.name.lowercase() }
@@ -579,6 +648,29 @@ private fun HomeScreen(
                     )
                 }
             }
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)
+            ) {
+                item {
+                    FilterChip(selected = specialFilter.isEmpty(),
+                        onClick = { setSpecialFilter("") }, label = { Text("Semua") })
+                }
+                item {
+                    FilterChip(selected = specialFilter == "favorite",
+                        onClick = { setSpecialFilter("favorite") }, label = { Text("Favorit") })
+                }
+                item {
+                    FilterChip(selected = specialFilter == "recent",
+                        onClick = { setSpecialFilter("recent") },
+                        label = { Text("Terakhir Dibuka") })
+                }
+                item {
+                    FilterChip(selected = specialFilter == "offline",
+                        onClick = { setSpecialFilter("offline") }, label = { Text("Offline") })
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -598,6 +690,26 @@ private fun HomeScreen(
                         }
                     }
                 }
+                Box {
+                    TextButton(onClick = { advancedMenu = true }) { Text("Filter") }
+                    DropdownMenu(expanded = advancedMenu,
+                        onDismissRequest = { advancedMenu = false }) {
+                        listOf(
+                            "" to "Tanpa filter", "size-10" to "Ukuran > 10 MB",
+                            "size-100" to "Ukuran > 100 MB", "ext-pdf" to "Hanya PDF",
+                            "ext-zip" to "Hanya arsip", "downloaded" to "Sudah terdownload"
+                        ).forEach { (value, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                advancedFilter = value
+                                advancedMenu = false
+                            })
+                        }
+                    }
+                }
+                TextButton(onClick = {
+                    selecting = !selecting
+                    if (!selecting) selectedIds = emptySet()
+                }) { Text(if (selecting) "Selesai" else "Pilih") }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { grid = !grid }) {
                     Icon(
@@ -646,7 +758,17 @@ private fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(visible, key = { it.id }) { file ->
-                        Card(modifier = Modifier.clickable { openDetail(file) }) {
+                        Card(modifier = Modifier.clickable {
+                            if (selecting) {
+                                selectedIds = if (file.id in selectedIds) {
+                                    selectedIds - file.id
+                                } else {
+                                    selectedIds + file.id
+                                }
+                            } else {
+                                openDetail(file)
+                            }
+                        }) {
                             Column(
                                 modifier = Modifier.padding(12.dp).fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally
@@ -669,7 +791,24 @@ private fun HomeScreen(
                 }
                 else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(visible, key = { it.id }) { file ->
-                        FileRow(file, onClick = { openDetail(file) }) {
+                        FileRow(
+                            file,
+                            isFavorite = file.id in client.favorites,
+                            isOffline = file.id in client.keepOffline,
+                            selecting = selecting,
+                            selected = file.id in selectedIds,
+                            onClick = {
+                                if (selecting) {
+                                    selectedIds = if (file.id in selectedIds) {
+                                        selectedIds - file.id
+                                    } else {
+                                        selectedIds + file.id
+                                    }
+                                } else {
+                                    openDetail(file)
+                                }
+                            }
+                        ) {
                             pendingDelete = file
                         }
                         HorizontalDivider()
@@ -678,12 +817,57 @@ private fun HomeScreen(
             }
         }
 
-        FloatingActionButton(
-            onClick = { picker.launch(arrayOf("*/*")) },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = "Upload file")
+        if (selecting) {
+            Surface(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                tonalElevation = 3.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("${selectedIds.size} dipilih")
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        client.favoriteBatch(
+                            client.files.filter { it.id in selectedIds }, true
+                        )
+                    }) { Text("Favorit") }
+                    TextButton(onClick = {
+                        client.downloadBatch(client.files.filter { it.id in selectedIds })
+                    }) { Text("Download") }
+                    TextButton(
+                        onClick = { confirmBatchDelete = true },
+                        enabled = selectedIds.isNotEmpty()
+                    ) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        } else {
+            FloatingActionButton(
+                onClick = { picker.launch(arrayOf("*/*")) },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = "Upload file")
+            }
         }
+    }
+
+    if (confirmBatchDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("Hapus ${selectedIds.size} file dari Telegram?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    client.deleteBatch(client.files.filter { it.id in selectedIds })
+                    confirmBatchDelete = false
+                    selecting = false
+                    selectedIds = emptySet()
+                }) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) { Text("Batal") }
+            }
+        )
     }
 
     pendingDelete?.let { file ->
@@ -709,15 +893,34 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun FileRow(file: DriveFile, onClick: () -> Unit, onDelete: () -> Unit) {
+private fun FileRow(
+    file: DriveFile,
+    isFavorite: Boolean = false,
+    isOffline: Boolean = false,
+    selecting: Boolean = false,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+    onDelete: () -> Unit
+) {
     Column {
         ListItem(
             modifier = Modifier.clickable { onClick() },
             leadingContent = {
-                Icon(
-                    categoryIcon(file.category), contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (selecting) {
+                        Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = if (selected) "Terpilih" else "Belum terpilih",
+                            tint = if (selected) MaterialTheme.colorScheme.primary
+                                   else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Icon(
+                        categoryIcon(file.category), contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             },
             headlineContent = {
                 Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -730,6 +933,14 @@ private fun FileRow(file: DriveFile, onClick: () -> Unit, onDelete: () -> Unit) 
             },
             trailingContent = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isFavorite) {
+                        Icon(Icons.Filled.Star, contentDescription = "Favorit",
+                            tint = Color(0xFFF9A825))
+                    }
+                    if (isOffline) {
+                        Icon(Icons.Filled.Download, contentDescription = "Tersimpan offline",
+                            tint = Color(0xFF2E7D32))
+                    }
                     if (file.isDownloaded) {
                         Icon(
                             Icons.Filled.CheckCircle, contentDescription = "Sudah terdownload",
@@ -772,9 +983,49 @@ private fun dateText(epochSeconds: Long): String =
 private fun CategoryScreen(
     client: TdClient,
     pickCategory: (DriveCategory) -> Unit,
-    pickTopic: (DriveTopic) -> Unit
+    pickTopic: (DriveTopic) -> Unit,
+    pickSpecial: (String) -> Unit
 ) {
+    var showNewFolder by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var renamingFolder by remember { mutableStateOf<VirtualFolder?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var showDuplicates by remember { mutableStateOf(false) }
+
     LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item {
+            Text(
+                "Ringkasan Storage", style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+        item { SettingRow("Total file", "${client.files.size}") }
+        item {
+            SettingRow(
+                "Total ukuran",
+                sizeText(client.files.sumOf { it.size })
+            )
+        }
+        item {
+            SettingRow(
+                "Terdownload",
+                "${client.files.count { it.isDownloaded }}"
+            )
+        }
+        item { SettingRow("Favorit", "${client.favorites.size}") }
+        item { SettingRow("Offline", "${client.keepOffline.size}") }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { showDuplicates = true },
+                headlineContent = { Text("File Duplikat") },
+                trailingContent = {
+                    Text(
+                        "${client.duplicateGroups.size} grup",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            )
+        }
         item {
             Text(
                 "Kategori", style = MaterialTheme.typography.titleSmall,
@@ -808,6 +1059,196 @@ private fun CategoryScreen(
                 }
             )
         }
+        item {
+            Text(
+                "Folder Virtual", style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+        items(client.folders, key = { it.id }) { folder ->
+            ListItem(
+                modifier = Modifier.clickable { pickSpecial("folder:${folder.id}") },
+                leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                headlineContent = { Text(folder.name) },
+                trailingContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${folder.fileIds.size}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = {
+                            renamingFolder = folder
+                            renameText = folder.name
+                        }) { Text("Ubah") }
+                        IconButton(onClick = { client.deleteFolder(folder) }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Hapus folder")
+                        }
+                    }
+                }
+            )
+        }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { showNewFolder = true },
+                leadingContent = { Icon(Icons.Filled.Add, contentDescription = null) },
+                headlineContent = { Text("Folder Virtual Baru") },
+                supportingContent = {
+                    Text("Folder virtual hanya ada di HP ini, tidak tersinkron ke perangkat lain.")
+                }
+            )
+        }
+        item {
+            Text(
+                "Smart Collection", style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { pickSpecial("smart:pdf-big") },
+                headlineContent = { Text("PDF > 10 MB") }
+            )
+        }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { pickSpecial("smart:this-month") },
+                headlineContent = { Text("Bulan Ini") }
+            )
+        }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { pickSpecial("smart:archive") },
+                headlineContent = { Text("Semua Arsip") }
+            )
+        }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { pickSpecial("smart:large") },
+                headlineContent = { Text("File Besar > 100 MB") }
+            )
+        }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { pickSpecial("favorite") },
+                headlineContent = { Text("Favorit") }
+            )
+        }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { pickSpecial("recent") },
+                headlineContent = { Text("Terakhir Dibuka") }
+            )
+        }
+        item {
+            ListItem(
+                modifier = Modifier.clickable { pickSpecial("offline") },
+                headlineContent = { Text("Offline") }
+            )
+        }
+    }
+
+    if (showNewFolder) {
+        AlertDialog(
+            onDismissRequest = { showNewFolder = false },
+            title = { Text("Folder Virtual Baru") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName, onValueChange = { newFolderName = it },
+                    label = { Text("Nama folder") }, singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    client.createFolder(newFolderName)
+                    newFolderName = ""
+                    showNewFolder = false
+                }) { Text("Buat") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolder = false }) { Text("Batal") }
+            }
+        )
+    }
+    renamingFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { renamingFolder = null },
+            title = { Text("Ubah Nama Folder") },
+            text = {
+                OutlinedTextField(
+                    value = renameText, onValueChange = { renameText = it },
+                    label = { Text("Nama folder") }, singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    client.renameFolder(folder, renameText)
+                    renamingFolder = null
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingFolder = null }) { Text("Batal") }
+            }
+        )
+    }
+    if (showDuplicates) {
+        DuplicatesDialog(client) { showDuplicates = false }
+    }
+}
+
+@Composable
+private fun DuplicatesDialog(client: TdClient, onDismiss: () -> Unit) {
+    var pendingDelete by remember { mutableStateOf<DriveFile?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("File Duplikat") },
+        text = {
+            if (client.duplicateGroups.isEmpty()) {
+                Text("Tidak ditemukan file dengan nama, ukuran, dan tipe yang sama.")
+            } else {
+                LazyColumn(modifier = Modifier.height(420.dp)) {
+                    client.duplicateGroups.forEach { group ->
+                        item {
+                            Text(
+                                group.firstOrNull()?.name ?: "Duplikat",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                        items(group, key = { it.id }) { file ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(sizeText(file.size))
+                                    Text(
+                                        dateText(file.date),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { pendingDelete = file }) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Hapus salinan")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Tutup") }
+        }
+    )
+    pendingDelete?.let { file ->
+        ConfirmDialog(
+            "Hapus salinan ini dari Telegram?", file.name, "Hapus",
+            onConfirm = {
+                client.delete(file)
+                pendingDelete = null
+            },
+            onDismiss = { pendingDelete = null }
+        )
     }
 }
 
@@ -862,6 +1303,11 @@ private fun TransferScreen(client: TdClient) {
                         Text(item.detail, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error)
                     }
+                    if (item.isUpload && item.state == "Gagal" && item.sourcePath != null) {
+                        TextButton(onClick = { client.retryUpload(item) }) {
+                            Text("Retry Upload")
+                        }
+                    }
                 }
                 HorizontalDivider()
             }
@@ -878,6 +1324,16 @@ private fun SettingsScreen(client: TdClient) {
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmWipe by remember { mutableStateOf(false) }
     val totalSize = client.files.sumOf { it.size }
+    val backupCreator = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) client.exportBackup(uri)
+    }
+    val backupOpener = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) client.importBackup(uri)
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -932,8 +1388,64 @@ private fun SettingsScreen(client: TdClient) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(12.dp))
+        Text("Kesehatan Storage", style = MaterialTheme.typography.titleSmall)
+        SettingRow("Total file", "${client.files.size}")
+        SettingRow("Terdownload", "${client.files.count { it.isDownloaded }}")
+        SettingRow("Grup duplikat", "${client.duplicateGroups.size}")
+        SettingRow("Folder virtual", "${client.folders.size}")
+        OutlinedButton(onClick = { client.refresh() }, modifier = Modifier.fillMaxWidth()) {
+            Text("Periksa Ulang dari Telegram")
+        }
+        DriveCategory.entries.filter { it != DriveCategory.ALL }.forEach { category ->
+            val downloaded = client.files.filter { it.category == category && it.isDownloaded }
+            if (downloaded.isNotEmpty()) {
+                SettingRow(
+                    "Cache ${category.label}",
+                    sizeText(downloaded.sumOf { it.size })
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("Backup Metadata", style = MaterialTheme.typography.titleSmall)
+        OutlinedButton(
+            onClick = { backupCreator.launch("teledrive-backup.json") },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Buat File Backup Metadata") }
+        OutlinedButton(
+            onClick = { backupOpener.launch(arrayOf("application/json")) },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Pulihkan dari Backup") }
+        Text(
+            "Backup berisi folder virtual, favorit, riwayat terakhir dibuka, dan tanda " +
+                "offline. Tidak berisi API Hash, OTP, password, atau sesi Telegram.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("Tampilan", style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("system" to "Sistem", "light" to "Terang", "dark" to "Gelap")
+                .forEach { (value, label) ->
+                    FilterChip(
+                        selected = UiState.themeMode == value,
+                        onClick = {
+                            UiState.themeMode = value
+                            prefs.edit().putString("appearance", value).apply()
+                        },
+                        label = { Text(label) }
+                    )
+                }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Baris Kompak", modifier = Modifier.weight(1f))
+            Switch(checked = UiState.compactRows, onCheckedChange = {
+                UiState.compactRows = it
+                prefs.edit().putBoolean("compact_rows", it).apply()
+            })
+        }
+        Spacer(Modifier.height(12.dp))
         Text("Tentang", style = MaterialTheme.typography.titleSmall)
-        SettingRow("Versi", "0.2.0")
+        SettingRow("Versi", "0.3.0")
         SettingRow("Mesin", "TDLib (tanpa backend)")
     }
 
@@ -964,7 +1476,10 @@ private fun SettingsScreen(client: TdClient) {
 
 @Composable
 private fun SettingRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
         Text(label, modifier = Modifier.weight(1f))
         Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -1099,9 +1614,10 @@ private fun DetailScreen(client: TdClient, file: DriveFile, onBack: () -> Unit) 
                 .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val bitmap = remember(file.localPath, file.isDownloaded) {
-                if (file.category == DriveCategory.IMAGE && file.isDownloaded) {
-                    BitmapFactory.decodeFile(file.localPath)
+            val effectivePath = client.effectivePath(file)
+            val bitmap = remember(effectivePath) {
+                if (file.category == DriveCategory.IMAGE && effectivePath != null) {
+                    BitmapFactory.decodeFile(effectivePath)
                 } else {
                     null
                 }
@@ -1131,6 +1647,62 @@ private fun DetailScreen(client: TdClient, file: DriveFile, onBack: () -> Unit) 
             SettingRow("Tanggal", dateText(file.date))
             if (file.mimeType.isNotEmpty()) SettingRow("Tipe", file.mimeType)
             SettingRow("ID pesan", "${file.id}")
+            SettingRow("ID file TDLib", "${file.fileId}")
+            SettingRow(
+                "Topic",
+                client.topics.firstOrNull { it.id == file.topicId }?.name ?: "General"
+            )
+            SettingRow(
+                "Status lokal",
+                when {
+                    file.id in client.keepOffline -> "Offline"
+                    file.isDownloaded -> "Terdownload"
+                    else -> "Belum terdownload"
+                }
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { client.toggleFavorite(file) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.Star, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (file.id in client.favorites) "Favorit" else "Jadikan Favorit")
+                }
+                OutlinedButton(
+                    onClick = { client.toggleKeepOffline(file) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (file.id in client.keepOffline) "Offline Aktif" else "Simpan Offline")
+                }
+            }
+            if (client.folders.isNotEmpty()) {
+                Text("Folder Virtual", style = MaterialTheme.typography.titleSmall)
+                client.folders.forEach { folder ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { client.toggleFileInFolder(file, folder) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (file.id in folder.fileIds) Icons.Filled.CheckCircle
+                            else Icons.Filled.Folder,
+                            contentDescription = null,
+                            tint = if (file.id in folder.fileIds) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(folder.name)
+                    }
+                }
+            }
 
             file.downloadProgress?.let { progress ->
                 Text("Mengunduh… ${(progress * 100).toInt()}%")
@@ -1144,13 +1716,13 @@ private fun DetailScreen(client: TdClient, file: DriveFile, onBack: () -> Unit) 
                 ) { Text("Batalkan Download", color = MaterialTheme.colorScheme.error) }
             }
 
-            if (file.isDownloaded && file.localPath != null) {
+            if (effectivePath != null) {
                 Button(
-                    onClick = { openFile(context, file, share = false) },
+                    onClick = { openFile(context, file, effectivePath, share = false) },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Buka di App Lain") }
                 OutlinedButton(
-                    onClick = { openFile(context, file, share = true) },
+                    onClick = { openFile(context, file, effectivePath, share = true) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null)
@@ -1192,8 +1764,7 @@ private fun DetailScreen(client: TdClient, file: DriveFile, onBack: () -> Unit) 
     }
 }
 
-private fun openFile(context: Context, file: DriveFile, share: Boolean) {
-    val path = file.localPath ?: return
+private fun openFile(context: Context, file: DriveFile, path: String, share: Boolean) {
     val uri = FileProvider.getUriForFile(
         context, "com.bangmujer.teledrive.fileprovider", File(path)
     )

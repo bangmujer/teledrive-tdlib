@@ -58,6 +58,13 @@ data class TransferItem(
     val topicIsGeneral: Boolean? = null
 )
 
+data class StorageCandidate(
+    val id: Long,
+    val title: String,
+    val supergroupId: Long,
+    val isForum: Boolean
+)
+
 data class VirtualFolder(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -70,6 +77,7 @@ sealed interface AuthStage {
     data object WaitPhone : AuthStage
     data class WaitCode(val hint: String) : AuthStage
     data class WaitPassword(val hint: String) : AuthStage
+    data object NeedsStorageSetup : AuthStage
     data object Ready : AuthStage
     data object Closed : AuthStage
     data class Unsupported(val text: String) : AuthStage
@@ -107,6 +115,11 @@ class TdClient(private val context: Context) {
         private set
     val folders = mutableStateListOf<VirtualFolder>()
     var keepOffline by mutableStateOf<Set<Long>>(emptySet())
+        private set
+    val candidateGroups = mutableStateListOf<StorageCandidate>()
+    var storageChatTitle by mutableStateOf("TeleDrive Storage")
+        private set
+    var isSettingUpStorage by mutableStateOf(false)
         private set
 
     private var storageChatId: Long = 0
@@ -648,15 +661,19 @@ class TdClient(private val context: Context) {
 
     suspend fun loadStorage() {
         isLoadingFiles = true
-        statusText = "Mencari grup TeleDrive Storage…"
+        statusText = "Mencari grup storage…"
         try {
             storageChatId = findStorageChat()
             if (storageChatId == 0L) {
-                errorText = "Grup \"TeleDrive Storage\" tidak ketemu di akun ini. " +
-                    "Buat grup privat dengan topics dulu, atau periksa nama grupnya persis."
+                // Akun baru / belum punya grup: tawarkan buat otomatis
+                // atau pilih grup yang sudah ada, jangan mentok error.
                 statusText = ""
+                stage = AuthStage.NeedsStorageSetup
+                loadCandidateGroups()
                 return
             }
+            saveStorageChatId(storageChatId)
+            stage = AuthStage.Ready
             loadTopics()
             loadFiles()
             statusText = ""
@@ -668,11 +685,150 @@ class TdClient(private val context: Context) {
         }
     }
 
+    private fun saveStorageChatId(chatId: Long) {
+        context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
+            .edit().putLong("storage_chat_id", chatId).apply()
+    }
+
+    /** Buat grup forum privat baru + topics standar, lalu pakai jadi storage. */
+    fun createStorageGroup() {
+        scope.launch {
+            isSettingUpStorage = true
+            try {
+                val response = send(TdApi.CreateNewSupergroupChat().apply {
+                    title = "TeleDrive Storage"
+                    isForum = true
+                    isChannel = false
+                    description = "Storage pribadi TeleDrive. Jangan bagikan grup ini."
+                    messageAutoDeleteTime = 0
+                    forImport = false
+                })
+                if (response !is TdApi.Chat) throw TdException("Grup gagal dibuat.")
+                storageChatId = response.id
+                storageChatTitle = response.title.ifEmpty { "TeleDrive Storage" }
+                saveStorageChatId(storageChatId)
+                ensureStandardTopics()
+                stage = AuthStage.Ready
+                loadStorage()
+            } catch (e: Exception) {
+                errorText = "Gagal membuat grup storage: ${e.message}"
+            } finally {
+                isSettingUpStorage = false
+            }
+        }
+    }
+
+    /** Pakai grup yang sudah ada; aktifkan forum bila perlu (perlu owner). */
+    fun selectStorageGroup(candidate: StorageCandidate) {
+        scope.launch {
+            isSettingUpStorage = true
+            try {
+                if (!candidate.isForum) {
+                    send(TdApi.ToggleSupergroupIsForum().apply {
+                        supergroupId = candidate.supergroupId
+                        isForum = true
+                        hasForumTabs = true
+                    })
+                }
+                storageChatId = candidate.id
+                storageChatTitle = candidate.title
+                saveStorageChatId(storageChatId)
+                ensureStandardTopics()
+                stage = AuthStage.Ready
+                loadStorage()
+            } catch (e: Exception) {
+                errorText = "Grup ini tidak bisa dipakai: ${e.message}. " +
+                    "Mengaktifkan forum perlu hak owner grup."
+            } finally {
+                isSettingUpStorage = false
+            }
+        }
+    }
+
+    fun changeStorageGroup() {
+        scope.launch {
+            stage = AuthStage.NeedsStorageSetup
+            loadCandidateGroups()
+        }
+    }
+
+    private suspend fun ensureStandardTopics() {
+        loadTopics()
+        val existing = topics.map { it.name.lowercase() }.toSet()
+        for (name in listOf("Image", "Document", "Audio", "Archive", "Video", "Other")) {
+            if (name.lowercase() in existing) continue
+            send(TdApi.CreateForumTopic().apply {
+                chatId = storageChatId
+                this.name = name
+                icon = TdApi.ForumTopicIcon().apply {
+                    color = 7322096
+                    customEmojiId = 0
+                }
+            })
+        }
+        loadTopics()
+    }
+
+    suspend fun loadCandidateGroups() {
+        try {
+            send(TdApi.LoadChats().apply { chatList = TdApi.ChatListMain(); limit = 100 })
+        } catch (e: Exception) {
+            // daftar mungkin sudah termuat
+        }
+        val main = try {
+            send(TdApi.GetChats().apply { chatList = TdApi.ChatListMain(); limit = 100 })
+        } catch (e: Exception) {
+            return
+        }
+        if (main !is TdApi.Chats) return
+        val result = mutableListOf<StorageCandidate>()
+        for (id in main.chatIds.take(60)) {
+            try {
+                val chat = send(TdApi.GetChat().apply { chatId = id })
+                if (chat !is TdApi.Chat) continue
+                val type = chat.type
+                if (type !is TdApi.ChatTypeSupergroup) continue
+                var isForum = false
+                try {
+                    val supergroup = send(TdApi.GetSupergroup().apply {
+                        supergroupId = type.supergroupId
+                    })
+                    if (supergroup is TdApi.Supergroup) isForum = supergroup.isForum
+                } catch (e: Exception) {
+                    // abaikan, anggap belum forum
+                }
+                result.add(
+                    StorageCandidate(
+                        id, chat.title.ifEmpty { "Grup" }, type.supergroupId, isForum
+                    )
+                )
+            } catch (e: Exception) {
+                // lanjut
+            }
+        }
+        candidateGroups.clear()
+        candidateGroups.addAll(result)
+    }
+
     fun refresh() {
         scope.launch { loadStorage() }
     }
 
     private suspend fun findStorageChat(): Long {
+        // Grup pilihan pengguna yang tersimpan menang, apa pun namanya.
+        val savedId = context.getSharedPreferences("teledrive_ui", Context.MODE_PRIVATE)
+            .getLong("storage_chat_id", 0)
+        if (savedId != 0L) {
+            try {
+                val chat = send(TdApi.GetChat().apply { chatId = savedId })
+                if (chat is TdApi.Chat) {
+                    if (chat.title.isNotEmpty()) storageChatTitle = chat.title
+                    return savedId
+                }
+            } catch (e: Exception) {
+                // grup tersimpan sudah tidak bisa diakses, cari lagi
+            }
+        }
         try {
             send(TdApi.LoadChats().apply { chatList = TdApi.ChatListMain(); limit = 100 })
         } catch (e: Exception) {
@@ -688,7 +844,10 @@ class TdClient(private val context: Context) {
         for (id in ids) {
             try {
                 val chat = send(TdApi.GetChat().apply { chatId = id })
-                if (chat is TdApi.Chat && chat.title == "TeleDrive Storage") return id
+                if (chat is TdApi.Chat && chat.title == "TeleDrive Storage") {
+                    storageChatTitle = "TeleDrive Storage"
+                    return id
+                }
             } catch (e: Exception) {
                 // lanjut ke kandidat berikutnya
             }

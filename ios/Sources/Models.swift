@@ -56,6 +56,7 @@ enum AuthStage: Equatable {
     case waitPhone
     case waitCode(hint: String)
     case waitPassword(hint: String)
+    case needsStorageSetup
     case ready
     case closed
     case unsupported(String)
@@ -154,4 +155,13 @@ struct LocalMetadata: Codable {
     var recent: [String: Double] = [:]
     var folders: [VirtualFolder] = []
     var keepOffline: [Int64] = []
+}
+
+
+/// Grup supergroup milik pengguna yang bisa dipilih jadi storage.
+struct StorageCandidate: Identifiable, Hashable {
+    let id: Int64
+    let title: String
+    let supergroupId: Int64
+    let isForum: Bool
 }

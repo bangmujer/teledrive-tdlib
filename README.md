@@ -65,3 +65,8 @@ MIT © 2026 MJR
 - Transfer persisten: upload gagal/terputus bisa di-retry dari file staging.
 - Filter lanjutan (ukuran, PDF, arsip, terdownload), tema terang/gelap,
   baris kompak, metadata inspector di detail file.
+
+- Onboarding storage: akun yang belum punya grup TeleDrive Storage bisa
+  membuat grup forum privat + topics standar otomatis dari app, atau
+  memilih grup supergroup yang sudah ada (forum diaktifkan bila owner,
+  topics yang kurang dilengkapi). Pilihan grup tersimpan di HP.

@@ -40,6 +40,8 @@ struct ContentView: View {
                 CodeView(hint: hint)
             case .waitPassword(let hint):
                 PasswordView(hint: hint)
+            case .needsStorageSetup:
+                StorageSetupView()
             case .ready:
                 MainTabView()
             case .unsupported(let text):
@@ -103,6 +105,78 @@ private struct AppMark: View {
             .frame(width: 72, height: 72)
             .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Setup grup storage
+
+/// Untuk akun yang belum punya grup TeleDrive Storage: buat grup forum
+/// privat + topics standar otomatis, atau pilih grup yang sudah ada.
+private struct StorageSetupView: View {
+    @EnvironmentObject private var client: TDClient
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Siapkan Grup Storage").font(.headline)
+                        Text("TeleDrive menyimpan file di satu grup Telegram privat dengan topics Image, Document, Audio, Archive, Video, dan Other. Akun ini belum punya grupnya.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                    Button {
+                        Task { await client.createStorageGroup() }
+                    } label: {
+                        Label("Buat Grup TeleDrive Storage Otomatis",
+                              systemImage: "folder.badge.plus")
+                    }
+                    .disabled(client.isSettingUpStorage)
+                    if client.isSettingUpStorage {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Menyiapkan grup dan topics…")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                } footer: {
+                    Text("Grup dibuat privat hanya untuk akun ini, lengkap dengan topics standar. File lama tidak ada karena grupnya baru.")
+                }
+                Section("Atau Pilih Grup yang Sudah Ada") {
+                    if client.candidateGroups.isEmpty {
+                        Text("Belum ada grup supergroup yang ditemukan.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(client.candidateGroups) { group in
+                        Button {
+                            Task { await client.selectStorageGroup(group) }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(group.title).foregroundStyle(.primary)
+                                    Text(group.isForum
+                                         ? "Sudah forum/topics"
+                                         : "Belum forum — akan diaktifkan (perlu owner)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(client.isSettingUpStorage)
+                    }
+                }
+                Section {
+                    Button {
+                        Task { await client.loadStorage() }
+                    } label: {
+                        Label("Coba Cari Lagi", systemImage: "arrow.clockwise")
+                    }
+                }
+            }
+            .navigationTitle("TeleDrive")
+        }
     }
 }
 
@@ -1015,7 +1089,7 @@ private struct SettingsView: View {
             Form {
                 Section("Akun & Drive") {
                     LabeledContent("Status", value: client.connectionText)
-                    LabeledContent("Grup", value: "TeleDrive Storage")
+                    LabeledContent("Grup", value: client.storageChatTitle)
                     LabeledContent("Jumlah file", value: "\(client.files.count)")
                     LabeledContent("Total ukuran",
                                    value: ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file))
@@ -1023,6 +1097,11 @@ private struct SettingsView: View {
                         Task { await client.loadStorage() }
                     } label: {
                         Label("Muat Ulang Daftar File", systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        Task { await client.changeStorageGroup() }
+                    } label: {
+                        Label("Ganti Grup Storage", systemImage: "folder.badge.gearshape")
                     }
                 }
                 Section {

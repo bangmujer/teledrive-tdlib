@@ -19,6 +19,9 @@ final class TDClient: ObservableObject {
     @Published var recent: [Int64: Date] = [:]
     @Published var folders: [VirtualFolder] = []
     @Published var keepOffline: Set<Int64> = []
+    @Published var candidateGroups: [StorageCandidate] = []
+    @Published var storageChatTitle = "TeleDrive Storage"
+    @Published var isSettingUpStorage = false
 
     private(set) var storageChatId: Int64 = 0
     private var clientId: Int32 = 0
@@ -545,15 +548,20 @@ final class TDClient: ObservableObject {
 
     func loadStorage() async {
         isLoadingFiles = true
-        statusText = "Mencari grup TeleDrive Storage…"
+        statusText = "Mencari grup storage…"
         defer { isLoadingFiles = false }
         do {
             storageChatId = try await findStorageChat()
             guard storageChatId != 0 else {
-                errorText = "Grup \"TeleDrive Storage\" tidak ketemu di akun ini. Buat grup privat dengan topics dulu, atau periksa nama grupnya persis."
+                // Akun baru / belum punya grup: tawarkan buat otomatis
+                // atau pilih grup yang sudah ada, jangan mentok error.
                 statusText = ""
+                stage = .needsStorageSetup
+                await loadCandidateGroups()
                 return
             }
+            UserDefaults.standard.set(storageChatId, forKey: "storage_chat_id")
+            stage = .ready
             await loadTopics()
             try await loadFiles()
             statusText = ""
@@ -563,7 +571,117 @@ final class TDClient: ObservableObject {
         }
     }
 
+    /// Buat grup forum privat baru + topics standar, lalu pakai jadi storage.
+    func createStorageGroup() async {
+        isSettingUpStorage = true
+        defer { isSettingUpStorage = false }
+        do {
+            let chat = try await request([
+                "@type": "createNewSupergroupChat",
+                "title": "TeleDrive Storage",
+                "is_forum": true,
+                "is_channel": false,
+                "description": "Storage pribadi TeleDrive. Jangan bagikan grup ini.",
+                "message_auto_delete_time": 0,
+                "for_import": false,
+            ])
+            let chatId = chat.int64("id")
+            guard chatId != 0 else { throw TDError(message: "Grup gagal dibuat.") }
+            storageChatId = chatId
+            storageChatTitle = chat.str("title").isEmpty ? "TeleDrive Storage" : chat.str("title")
+            UserDefaults.standard.set(chatId, forKey: "storage_chat_id")
+            try await ensureStandardTopics()
+            stage = .ready
+            await loadStorage()
+        } catch {
+            errorText = "Gagal membuat grup storage: \(error.localizedDescription)"
+        }
+    }
+
+    /// Pakai grup yang sudah ada. Kalau belum forum, coba aktifkan forum
+    /// (perlu hak owner), lalu lengkapi topics standar yang belum ada.
+    func selectStorageGroup(_ candidate: StorageCandidate) async {
+        isSettingUpStorage = true
+        defer { isSettingUpStorage = false }
+        do {
+            if !candidate.isForum {
+                _ = try await request([
+                    "@type": "toggleSupergroupIsForum",
+                    "supergroup_id": candidate.supergroupId,
+                    "is_forum": true,
+                    "has_forum_tabs": true,
+                ])
+            }
+            storageChatId = candidate.id
+            storageChatTitle = candidate.title
+            UserDefaults.standard.set(candidate.id, forKey: "storage_chat_id")
+            try await ensureStandardTopics()
+            stage = .ready
+            await loadStorage()
+        } catch {
+            errorText = "Grup ini tidak bisa dipakai: \(error.localizedDescription). "
+                + "Mengaktifkan forum perlu hak owner grup."
+        }
+    }
+
+    /// Ganti grup storage dari Pengaturan.
+    func changeStorageGroup() async {
+        stage = .needsStorageSetup
+        await loadCandidateGroups()
+    }
+
+    private func ensureStandardTopics() async throws {
+        await loadTopics()
+        let existing = Set(topics.map { $0.name.lowercased() })
+        for name in ["Image", "Document", "Audio", "Archive", "Video", "Other"]
+        where !existing.contains(name.lowercased()) {
+            _ = try await request([
+                "@type": "createForumTopic",
+                "chat_id": storageChatId,
+                "name": name,
+                "icon": ["@type": "forumTopicIcon", "color": 7322096,
+                         "custom_emoji_id": 0],
+            ])
+        }
+        await loadTopics()
+    }
+
+    func loadCandidateGroups() async {
+        _ = try? await request(["@type": "loadChats",
+                                "chat_list": ["@type": "chatListMain"], "limit": 100])
+        guard let main = try? await request([
+            "@type": "getChats",
+            "chat_list": ["@type": "chatListMain"], "limit": 100,
+        ]) else { return }
+        let ids = (main["chat_ids"] as? [NSNumber])?.map { $0.int64Value } ?? []
+        var result: [StorageCandidate] = []
+        for id in ids.prefix(60) {
+            guard let chat = try? await request(["@type": "getChat", "chat_id": id]),
+                  let type = chat.obj("type"),
+                  type.str("@type") == "chatTypeSupergroup"
+            else { continue }
+            let supergroupId = type.int64("supergroup_id")
+            var isForum = false
+            if let supergroup = try? await request([
+                "@type": "getSupergroup", "supergroup_id": supergroupId,
+            ]) {
+                isForum = supergroup.bool("is_forum")
+            }
+            result.append(StorageCandidate(
+                id: id, title: chat.str("title").isEmpty ? "Grup" : chat.str("title"),
+                supergroupId: supergroupId, isForum: isForum))
+        }
+        candidateGroups = result
+    }
+
     private func findStorageChat() async throws -> Int64 {
+        // Grup pilihan pengguna yang tersimpan menang, apa pun namanya.
+        let savedId = Int64(UserDefaults.standard.integer(forKey: "storage_chat_id"))
+        if savedId != 0,
+           let chat = try? await request(["@type": "getChat", "chat_id": savedId]) {
+            if !chat.str("title").isEmpty { storageChatTitle = chat.str("title") }
+            return savedId
+        }
         // Muat daftar chat utama dulu, lalu cari berdasarkan nama.
         _ = try? await request(["@type": "loadChats",
                                 "chat_list": ["@type": "chatListMain"], "limit": 100])
@@ -578,6 +696,7 @@ final class TDClient: ObservableObject {
         for id in ids {
             if let chat = try? await request(["@type": "getChat", "chat_id": id]),
                chat.str("title") == "TeleDrive Storage" {
+                storageChatTitle = "TeleDrive Storage"
                 return id
             }
         }

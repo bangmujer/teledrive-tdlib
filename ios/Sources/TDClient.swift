@@ -105,6 +105,7 @@ final class TDClient: ObservableObject {
     private var pending: [String: CheckedContinuation<TDObject, Error>] = [:]
     private static var receiveThreadStarted = false
     private var started = false
+    private var parametersSent = false
 
     // API ID/Hash disimpan di Keychain HP ini saja, tidak pernah masuk repo.
     private var apiId: Int { Int(SecureStore.get("td_api_id") ?? "") ?? 0 }
@@ -154,6 +155,7 @@ final class TDClient: ObservableObject {
             td_send(clientId, #"{"@type":"close"}"#)
         }
         started = false
+        parametersSent = false
         SecureStore.remove("td_api_id")
         SecureStore.remove("td_api_hash")
         stage = .needsApiCredentials
@@ -322,6 +324,11 @@ final class TDClient: ObservableObject {
     }
 
     private func sendTdlibParameters() async {
+        // Update + respons getAuthorizationState bisa sama-sama
+        // WaitTdlibParameters; kirim parameter sekali saja per client,
+        // panggilan kedua membuat TDLib mengunci td.binlog sendiri.
+        guard !parametersSent else { return }
+        parametersSent = true
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let base = support.appendingPathComponent("tdlib", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -344,9 +351,19 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.3.3",
+                "application_version": "0.3.4",
             ])
         } catch {
+            if error.localizedDescription.contains("Can't lock file") {
+                // Client yang sama sudah memegang database; bukan error
+                // kredensial. Minta status otorisasi lagi saja.
+                parametersSent = true
+                if let state = try? await request(["@type": "getAuthorizationState"]) {
+                    handleAuthState(state)
+                }
+                return
+            }
+            parametersSent = false
             errorText = "Gagal menyiapkan TDLib: \(error.localizedDescription) Periksa API ID/Hash lalu coba lagi."
             stage = .needsApiCredentials
             started = false

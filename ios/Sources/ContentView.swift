@@ -1441,7 +1441,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.3")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.4")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }

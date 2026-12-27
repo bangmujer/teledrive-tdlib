@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 import UIKit
 import TDLibFramework
 
@@ -16,6 +17,8 @@ final class TDClient: ObservableObject {
     @Published var connectionText = "Menghubungkan…"
     @Published var isConnected = false
     @Published var favorites: Set<Int64> = []
+    @Published var aliases: [Int64: String] = [:]
+    @Published var trashIds: Set<Int64> = []
     @Published var recent: [Int64: Date] = [:]
     @Published var folders: [VirtualFolder] = []
     @Published var keepOffline: Set<Int64> = []
@@ -355,7 +358,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.4.2",
+                "application_version": "0.5.0",
             ])
         } catch {
             if error.localizedDescription.contains("Can't lock file") {
@@ -491,6 +494,8 @@ final class TDClient: ObservableObject {
         folders = decoded.folders
         keepOffline = Set(decoded.keepOffline)
         managedIds = Set(decoded.managedIds)
+        aliases = Dictionary(uniqueKeysWithValues: decoded.aliases.compactMap { k, v in Int64(k).map { ($0, v) } })
+        trashIds = Set(decoded.trashIds)
     }
 
     private func saveMetadata() {
@@ -499,7 +504,9 @@ final class TDClient: ObservableObject {
             recent: Dictionary(uniqueKeysWithValues: recent.map { (String($0.key), $0.value.timeIntervalSince1970) }),
             folders: folders,
             keepOffline: Array(keepOffline),
-            managedIds: Array(managedIds)
+            managedIds: Array(managedIds),
+            aliases: Dictionary(uniqueKeysWithValues: aliases.map { (String($0.key), $0.value) }),
+            trashIds: Array(trashIds)
         )
         if let data = try? JSONEncoder().encode(metadata) {
             try? data.write(to: metadataURL, options: .atomic)
@@ -510,6 +517,47 @@ final class TDClient: ObservableObject {
         if favorites.contains(file.id) { favorites.remove(file.id) }
         else { favorites.insert(file.id) }
         saveMetadata()
+    }
+
+    func displayName(_ file: DriveFile) -> String { aliases[file.id] ?? file.name }
+    func renameDisplay(_ file: DriveFile, name: String) {
+        let t = name.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty || t == file.name { aliases[file.id] = nil } else { aliases[file.id] = t }
+        saveMetadata()
+    }
+    func moveToTrash(_ file: DriveFile) { trashIds.insert(file.id); saveMetadata() }
+    func restoreFromTrash(_ file: DriveFile) { trashIds.remove(file.id); saveMetadata() }
+    func messageLink(_ file: DriveFile) async -> String? {
+        guard let r = try? await request(["@type": "getMessageLink", "chat_id": storageChatId,
+                                          "message_id": file.id, "media_timestamp": 0,
+                                          "for_album": false]) else { return nil }
+        let link = r.str("link")
+        return link.isEmpty ? nil : link
+    }
+    /// Backup metadata otomatis ke grup storage (General), penanda caption.
+    func backupMetadataToStorage() async {
+        guard stage == .ready, let url = exportBackup() else { return }
+        let caption: TDObject = ["@type": "formattedText",
+                                 "text": "[tdrive:backup:v1] Backup metadata TeleDrive",
+                                 "entities": [] as [TDObject]]
+        _ = try? await request(["@type": "sendMessage", "chat_id": storageChatId,
+            "input_message_content": ["@type": "inputMessageDocument",
+                "document": ["@type": "inputDocument",
+                             "document": ["@type": "inputFileLocal", "path": url.path],
+                             "thumbnail": nil as TDObject?, "disable_content_type_detection": true] as TDObject,
+                "caption": caption] as TDObject])
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "last_metadata_backup")
+    }
+    func notifyTransferDone(name: String) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Transfer selesai"
+            content.body = name
+            center.add(UNNotificationRequest(identifier: UUID().uuidString,
+                                             content: content, trigger: nil))
+        }
     }
 
     func markRecent(_ file: DriveFile) {
@@ -609,7 +657,9 @@ final class TDClient: ObservableObject {
             recent: Dictionary(uniqueKeysWithValues: recent.map { (String($0.key), $0.value.timeIntervalSince1970) }),
             folders: folders,
             keepOffline: Array(keepOffline),
-            managedIds: Array(managedIds)
+            managedIds: Array(managedIds),
+            aliases: Dictionary(uniqueKeysWithValues: aliases.map { (String($0.key), $0.value) }),
+            trashIds: Array(trashIds)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -637,6 +687,8 @@ final class TDClient: ObservableObject {
             folders = decoded.folders
             keepOffline = Set(decoded.keepOffline)
             managedIds = Set(decoded.managedIds)
+        aliases = Dictionary(uniqueKeysWithValues: decoded.aliases.compactMap { k, v in Int64(k).map { ($0, v) } })
+        trashIds = Set(decoded.trashIds)
             saveMetadata()
             statusText = "Backup metadata dipulihkan."
         } catch {
@@ -647,7 +699,7 @@ final class TDClient: ObservableObject {
     // MARK: Batch
 
     func deleteBatch(_ batch: [DriveFile]) async {
-        for file in batch { await delete(file) }
+        for file in batch { moveToTrash(file) }
     }
 
     func favoriteBatch(_ batch: [DriveFile], favorite: Bool) {
@@ -1181,6 +1233,10 @@ final class TDClient: ObservableObject {
         defer { isLoadingFiles = false }
         try? await loadFiles()
         statusText = ""
+        let last = UserDefaults.standard.double(forKey: "last_metadata_backup")
+        if Date().timeIntervalSince1970 - last > 86_400 {
+            await backupMetadataToStorage()
+        }
     }
 
     private func parseFile(message: TDObject) -> DriveFile? {
@@ -1331,7 +1387,7 @@ final class TDClient: ObservableObject {
         guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
         transfers[index].state = state
         transfers[index].detail = detail
-        if state == .done { transfers[index].progress = 1 }
+        if state == .done { transfers[index].progress = 1; notifyTransferDone(name: transfers[index].name) }
         saveTransfers()
     }
 
@@ -1470,7 +1526,7 @@ final class TDClient: ObservableObject {
         return true
     }
 
-    func delete(_ file: DriveFile) async {
+    func deletePermanently(_ file: DriveFile) async {
         guard canDelete(file) else {
             errorText = isSavedMessagesStorage && !file.isManaged
                 ? "File ini tidak dapat dipastikan berasal dari TeleDrive. Penghapusan dinonaktifkan untuk melindungi pesan pribadi kamu."
@@ -1485,6 +1541,7 @@ final class TDClient: ObservableObject {
                 "revoke": true,
             ])
             files.removeAll { $0.id == file.id }
+            trashIds.remove(file.id); saveMetadata()
         }
     }
 

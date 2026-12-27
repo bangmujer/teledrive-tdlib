@@ -178,6 +178,8 @@ struct LocalMetadata: Codable {
     var folders: [VirtualFolder] = []
     var keepOffline: [Int64] = []
     var managedIds: [Int64] = []
+    var aliases: [String: String] = [:]
+    var trashIds: [Int64] = []
 }
 
 

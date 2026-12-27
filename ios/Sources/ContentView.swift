@@ -423,6 +423,15 @@ private struct ApiSetupView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    if live.fileExtension == "zip", let path = client.effectivePath(for: live) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Isi Arsip").font(.headline)
+                            ForEach(zipEntries(path: path).prefix(100), id: \.self) { entry in
+                                Label(entry, systemImage: "doc").font(.caption)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     .padding(.top, 6)
                 }
                 Text("Jangan bagikan API Hash ke siapa pun dan jangan commit ke repo.")
@@ -589,9 +598,16 @@ private struct HomeView: View {
     @State private var showUploadSheet = false
     @State private var selected: DriveFile?
     @State private var pendingDelete: DriveFile?
+    @State private var renaming: DriveFile?
+    @State private var renameText = ""
 
     private var visible: [DriveFile] {
         var result = client.files
+        if specialFilter == "trash" {
+            result = result.filter { client.trashIds.contains($0.id) }
+        } else {
+            result = result.filter { !client.trashIds.contains($0.id) }
+        }
         if category != .all { result = result.filter { $0.category == category } }
         if let topic { result = result.filter { $0.topicId == topic.id } }
         switch specialFilter {
@@ -626,7 +642,14 @@ private struct HomeView: View {
         case "downloaded": result = result.filter { $0.isDownloaded }
         default: break
         }
-        if !query.isEmpty { result = result.filter { $0.name.localizedCaseInsensitiveContains(query) } }
+        if !query.isEmpty {
+            result = result.filter {
+                client.displayName($0).localizedCaseInsensitiveContains(query)
+                || $0.name.localizedCaseInsensitiveContains(query)
+                || $0.fileExtension.localizedCaseInsensitiveContains(query)
+                || $0.category.rawValue.localizedCaseInsensitiveContains(query)
+            }
+        }
         if specialFilter == "recent" { return result }
         switch sort {
         case .newest: result.sort { $0.date > $1.date }
@@ -674,6 +697,7 @@ private struct HomeView: View {
                             Text("Favorit").tag("favorite")
                             Text("Terakhir Dibuka").tag("recent")
                             Text("Offline").tag("offline")
+                            Text("Sampah").tag("trash")
                         }
                         Picker("Filter lanjutan", selection: $advancedFilter) {
                             Text("Tanpa filter").tag("")
@@ -724,17 +748,28 @@ private struct HomeView: View {
                 FileDetailView(file: file)
                     .environmentObject(client)
             }
-            .confirmationDialog("Hapus file ini dari Telegram?",
+            .confirmationDialog("Pindah ke Sampah?",
                                 isPresented: Binding(get: { pendingDelete != nil },
                                                      set: { if !$0 { pendingDelete = nil } }),
                                 titleVisibility: .visible) {
                 Button("Hapus", role: .destructive) {
-                    if let pendingDelete { Task { await client.delete(pendingDelete) } }
+                    if let pendingDelete { client.moveToTrash(pendingDelete) }
                     pendingDelete = nil
                 }
                 Button("Batal", role: .cancel) { pendingDelete = nil }
             } message: {
-                Text(pendingDelete?.name ?? "")
+                Text("File tetap ada di Telegram sampai dihapus permanen dari Sampah.")
+            }
+            .alert("Rename Tampilan", isPresented: Binding(
+                get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Nama tampilan", text: $renameText)
+                Button("Simpan") {
+                    if let renaming { client.renameDisplay(renaming, name: renameText) }
+                    renaming = nil
+                }
+                Button("Batal", role: .cancel) { renaming = nil }
+            } message: {
+                Text("Hanya nama tampilan di app ini. Nama asli di Telegram tidak berubah.")
             }
         }
     }
@@ -766,7 +801,7 @@ private struct HomeView: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
         .glassCard(cornerRadius: 28)
         .padding(.horizontal, 12).padding(.bottom, 6)
-        .confirmationDialog("Hapus \(selectedIds.count) file dari Telegram?",
+        .confirmationDialog("Pindah \(selectedIds.count) file ke Sampah?",
                             isPresented: $confirmBatchDelete, titleVisibility: .visible) {
             Button("Hapus", role: .destructive) {
                 let batch = batchFiles
@@ -904,8 +939,28 @@ private struct HomeView: View {
                                 Label("Download", systemImage: "arrow.down.circle")
                             }
                         }
-                        Button(role: .destructive) { pendingDelete = file } label: {
-                            Label("Hapus", systemImage: "trash")
+                        Button {
+                            renaming = file
+                            renameText = client.displayName(file)
+                        } label: { Label("Rename Tampilan", systemImage: "pencil") }
+                        Button {
+                            Task {
+                                if let link = await client.messageLink(file) {
+                                    UIPasteboard.general.string = link
+                                }
+                            }
+                        } label: { Label("Salin Link Telegram", systemImage: "link") }
+                        if client.trashIds.contains(file.id) {
+                            Button { client.restoreFromTrash(file) } label: {
+                                Label("Pulihkan", systemImage: "arrow.uturn.backward")
+                            }
+                            Button(role: .destructive) {
+                                Task { await client.deletePermanently(file) }
+                            } label: { Label("Hapus Permanen", systemImage: "trash.slash") }
+                        } else {
+                            Button(role: .destructive) { pendingDelete = file } label: {
+                                Label("Pindah ke Sampah", systemImage: "trash")
+                            }
                         }
                     }
             }
@@ -1083,6 +1138,19 @@ private struct CategoryView: View {
                                    value: "\(client.files.filter { $0.isDownloaded }.count)")
                     LabeledContent("Favorit", value: "\(client.favorites.count)")
                     LabeledContent("Offline", value: "\(client.keepOffline.count)")
+                    ForEach(DriveCategory.allCases.filter { $0 != .all }) { item in
+                        let size = client.files.filter { $0.category == item }
+                            .reduce(Int64(0)) { $0 + $1.size }
+                        if size > 0 {
+                            LabeledContent(item.rawValue,
+                                           value: ByteCountFormatter.string(
+                                               fromByteCount: size, countStyle: .file))
+                        }
+                    }
+                    if let largest = client.files.max(by: { $0.size < $1.size }) {
+                        LabeledContent("File terbesar",
+                                       value: "\(client.displayName(largest)) · \(largest.sizeText)")
+                    }
                     Button {
                         showDuplicates = true
                     } label: {
@@ -1267,7 +1335,7 @@ private struct DuplicatesView: View {
                                                      set: { if !$0 { pendingDelete = nil } }),
                                 titleVisibility: .visible) {
                 Button("Hapus", role: .destructive) {
-                    if let pendingDelete { Task { await client.delete(pendingDelete) } }
+                    if let pendingDelete { client.moveToTrash(pendingDelete) }
                     pendingDelete = nil
                 }
                 Button("Batal", role: .cancel) { pendingDelete = nil }
@@ -1525,7 +1593,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }
@@ -1644,6 +1712,38 @@ private struct UploadSheet: View {
 
 // MARK: - Detail & preview
 
+/// Daftar nama isi ZIP dari central directory (tanpa ekstrak).
+private func zipEntries(path: String) -> [String] {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+          data.count > 22 else { return [] }
+    let bytes = [UInt8](data)
+    func u16(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
+    func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
+    var eocd = -1
+    var i = bytes.count - 22
+    while i >= 0 {
+        if bytes[i] == 0x50, bytes[i + 1] == 0x4B, bytes[i + 2] == 0x05, bytes[i + 3] == 0x06 {
+            eocd = i; break
+        }
+        i -= 1
+    }
+    guard eocd >= 0 else { return [] }
+    var offset = u32(eocd + 16)
+    var names: [String] = []
+    while offset + 46 <= bytes.count,
+          bytes[offset] == 0x50, bytes[offset + 1] == 0x4B,
+          bytes[offset + 2] == 0x01, bytes[offset + 3] == 0x02 {
+        let nameLen = u16(offset + 28)
+        let extraLen = u16(offset + 30)
+        let commentLen = u16(offset + 32)
+        let start = offset + 46
+        guard start + nameLen <= bytes.count else { break }
+        names.append(String(bytes: bytes[start..<start + nameLen], encoding: .utf8) ?? "?")
+        offset = start + nameLen + extraLen + commentLen
+    }
+    return names
+}
+
 private struct FileDetailView: View {
     @EnvironmentObject private var client: TDClient
     @Environment(\.dismiss) private var dismiss
@@ -1663,7 +1763,7 @@ private struct FileDetailView: View {
                 VStack(spacing: 18) {
                     preview
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(live.name).font(.headline)
+                        Text(client.displayName(live)).font(.headline)
                         LabeledContent("Ukuran", value: live.sizeText)
                         LabeledContent("Kategori", value: live.category.rawValue)
                         LabeledContent("Tanggal", value: live.date.formatted(date: .long, time: .shortened))
@@ -1779,10 +1879,10 @@ private struct FileDetailView: View {
                     Button("Tutup") { dismiss() }
                 }
             }
-            .confirmationDialog("Hapus file ini dari Telegram?",
+            .confirmationDialog("Pindah ke Sampah?",
                                 isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Hapus", role: .destructive) {
-                    Task { await client.delete(live); dismiss() }
+                    Task { await client.deletePermanently(live); dismiss() }
                 }
                 Button("Batal", role: .cancel) {}
             } message: {

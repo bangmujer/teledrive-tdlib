@@ -400,7 +400,7 @@ class TdClient(private val context: Context) {
                 systemLanguageCode = "id"
                 deviceModel = android.os.Build.MODEL ?: "Android"
                 systemVersion = android.os.Build.VERSION.RELEASE ?: ""
-                applicationVersion = "0.4.2"
+                applicationVersion = "0.5.0"
             })
         } catch (e: Exception) {
             errorText = e.message

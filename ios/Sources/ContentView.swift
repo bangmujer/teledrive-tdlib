@@ -27,6 +27,11 @@ struct ContentView: View {
                     Text("Menghubungkan ke Telegram. Biasanya hanya beberapa detik.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                    if !client.statusText.isEmpty {
+                        Text(client.statusText)
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                     Button("Ganti API ID/Hash") { client.resetApiCredentials() }
                         .font(.footnote.weight(.semibold))
                 }
@@ -1394,7 +1399,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: "0.3.0")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }

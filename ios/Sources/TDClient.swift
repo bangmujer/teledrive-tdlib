@@ -195,19 +195,25 @@ final class TDClient: ObservableObject {
         thread.name = "tdlib-receive"
         thread.start()
         receiveThread = thread
-        // Jaga-jaga updateAuthorizationState awal terlewat: tanya langsung.
+        // Instance TDLib tidak mengirim update sebelum request pertama;
+        // tanya status otorisasi langsung dan ulangi selama masih starting.
+        statusText = "Client TDLib dibuat, meminta status login…"
         Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if stage == .starting,
-               let state = try? await request(["@type": "getAuthorizationState"]) {
-                handleAuthState(state)
+            for attempt in 1...4 {
+                if stage != .starting { break }
+                statusText = "Meminta status login ke TDLib (percobaan \(attempt))…"
+                if let state = try? await request(["@type": "getAuthorizationState"]) {
+                    handleAuthState(state)
+                    if stage != .starting { break }
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
         // Timeout: jangan stuck di "Menyiapkan" tanpa jalan keluar.
         Task {
             try? await Task.sleep(nanoseconds: 20_000_000_000)
             if stage == .starting {
-                errorText = "TDLib tidak merespons dalam 20 detik. Periksa koneksi internet, lalu coba lagi atau ganti API ID/Hash."
+                errorText = "TDLib tidak merespons dalam 20 detik (\(statusText)). Periksa koneksi internet, lalu coba lagi atau ganti API ID/Hash."
             }
         }
     }
@@ -268,6 +274,7 @@ final class TDClient: ObservableObject {
     }
 
     private func handleAuthState(_ state: TDObject) {
+        statusText = "Status TDLib: \(state.tdType)"
         switch state.tdType {
         case "authorizationStateWaitTdlibParameters":
             Task { await sendTdlibParameters() }
@@ -315,7 +322,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.3.0",
+                "application_version": "0.3.1",
             ])
         } catch {
             errorText = "Gagal menyiapkan TDLib: \(error.localizedDescription) Periksa API ID/Hash lalu coba lagi."

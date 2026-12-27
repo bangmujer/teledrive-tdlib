@@ -1762,7 +1762,7 @@ private fun SettingsScreen(client: TdClient) {
         }
         Spacer(Modifier.height(12.dp))
         Text("Tentang", style = MaterialTheme.typography.titleSmall)
-        SettingRow("Versi", "0.3.0")
+        SettingRow("Versi", "0.3.1")
         SettingRow("Mesin", "TDLib (tanpa backend)")
     }
 

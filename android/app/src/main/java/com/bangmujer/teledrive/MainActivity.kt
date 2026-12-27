@@ -1647,6 +1647,8 @@ private fun SettingsScreen(client: TdClient) {
         }
         SettingRow("Jumlah file", "${client.files.size}")
         SettingRow("Total ukuran", sizeText(totalSize))
+        SettingRow("Kapasitas total", "Unlimited")
+        SettingRow("Maks. per file", "2 GB")
         OutlinedButton(onClick = { client.refresh() }, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Filled.Refresh, contentDescription = null)
             Spacer(Modifier.width(8.dp))
@@ -1762,7 +1764,7 @@ private fun SettingsScreen(client: TdClient) {
         }
         Spacer(Modifier.height(12.dp))
         Text("Tentang", style = MaterialTheme.typography.titleSmall)
-        SettingRow("Versi", "0.3.4")
+        SettingRow("Versi", "0.4.0")
         SettingRow("Mesin", "TDLib (tanpa backend)")
     }
 

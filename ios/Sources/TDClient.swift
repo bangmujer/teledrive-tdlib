@@ -34,13 +34,17 @@ final class TDClient: ObservableObject {
     @Published var activeSessionCount = -1
     @Published var profilePhotoPath: String?
 
+    var totalSize: Int64 { files.reduce(0) { $0 + $1.size } }
+    var totalSizeText: String {
+        ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file)
+    }
     var maskedPhone: String {
         let digits = profilePhone.filter { $0.isNumber }
         guard digits.count > 6 else { return profilePhone.isEmpty ? "-" : "••••" }
         return "+\(digits.prefix(2)) •••• •••• \(digits.suffix(4))"
     }
     var maskedApiId: String {
-        let id = SecureStore.get("api_id") ?? ""
+        let id = SecureStore.get("td_api_id") ?? ""
         guard id.count > 4 else { return id.isEmpty ? "Belum diatur" : "••••" }
         return "•••••\(id.suffix(4))"
     }
@@ -351,7 +355,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.3.4",
+                "application_version": "0.4.0",
             ])
         } catch {
             if error.localizedDescription.contains("Can't lock file") {
@@ -717,6 +721,7 @@ final class TDClient: ObservableObject {
                 UserDefaults.standard.bool(forKey: "storage_is_saved_messages")
             if isSavedMessagesStorage { storageChatTitle = "Pesan Tersimpan" }
             stage = .ready
+            await loadProfile()
             if !isSavedMessagesStorage {
                 // Topic standar yang terhapus dibuat ulang (kosong);
                 // file lama di topic lama tidak ikut berpindah.

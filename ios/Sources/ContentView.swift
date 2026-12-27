@@ -632,10 +632,8 @@ private struct HomeView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                statusHeader
+                storageSummary
                 categoryChips
-                topicChips
-                specialChips
                 Divider()
                 content
             }
@@ -655,6 +653,18 @@ private struct HomeView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        Picker("Topic", selection: $topic) {
+                            Text("Semua Topic").tag(DriveTopic?.none)
+                            ForEach(client.topics) { item in
+                                Text(item.name).tag(DriveTopic?.some(item))
+                            }
+                        }
+                        Picker("Koleksi", selection: $specialFilter) {
+                            Text("Semua").tag("")
+                            Text("Favorit").tag("favorite")
+                            Text("Terakhir Dibuka").tag("recent")
+                            Text("Offline").tag("offline")
+                        }
                         Picker("Filter lanjutan", selection: $advancedFilter) {
                             Text("Tanpa filter").tag("")
                             Text("Ukuran > 10 MB").tag("size-10")
@@ -771,18 +781,33 @@ private struct HomeView: View {
         }
     }
 
-    private var statusHeader: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(client.isConnected ? Color.green : Color.orange)
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
-            Text("TeleDrive Storage • \(client.connectionText)")
-                .font(.subheadline).foregroundStyle(.secondary)
-            Spacer()
-            Text("\(client.files.count) file")
-                .font(.subheadline).foregroundStyle(.secondary)
+    private var storageSummary: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(client.isConnected ? Color.green : Color.orange)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+                Text("\(client.storageChatTitle) • \(client.connectionText)")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Text("Unlimited")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(client.totalSizeText)
+                    .font(.system(size: 30, weight: .semibold, design: .rounded))
+                Text("dari total tidak terbatas")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text("\(client.files.count) file tersimpan · Maks. 2 GB per file")
+                .font(.footnote).foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal)
         .padding(.vertical, 8)
     }
@@ -1313,7 +1338,14 @@ private struct SettingsView: View {
                     }
                     .padding(.vertical, 4)
                     LabeledContent("ID Telegram",
-                                   value: client.profileUserId == 0 ? "-" : "\(client.profileUserId)")
+                                   value: client.profileUserId == 0 ? "Tidak tersedia" : "\(client.profileUserId)")
+                        .contextMenu {
+                            if client.profileUserId != 0 {
+                                Button {
+                                    UIPasteboard.general.string = "\(client.profileUserId)"
+                                } label: { Label("Salin ID Telegram", systemImage: "doc.on.doc") }
+                            }
+                        }
                     LabeledContent("Koneksi", value: client.connectionText)
                     LabeledContent("Kunci aplikasi", value: appLockEnabled ? "Aktif" : "Nonaktif")
                     LabeledContent("API ID", value: client.maskedApiId)
@@ -1335,8 +1367,9 @@ private struct SettingsView: View {
                             .font(.subheadline).foregroundStyle(.orange)
                     }
                     LabeledContent("Jumlah file", value: "\(client.files.count)")
-                    LabeledContent("Total ukuran",
-                                   value: ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file))
+                    LabeledContent("Total ukuran", value: client.totalSizeText)
+                    LabeledContent("Kapasitas total", value: "Unlimited")
+                    LabeledContent("Maks. per file", value: "2 GB")
                     Button {
                         Task { await client.loadStorage() }
                     } label: {
@@ -1441,7 +1474,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.4")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }

@@ -7,10 +7,17 @@ on:
       - "android/**"
       - ".github/workflows/build-apk.yml"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag release untuk upload APK (kosong = tidak upload)"
+        required: false
+        default: ""
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -26,3 +33,10 @@ jobs:
         with:
           name: teledrive-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload APK ke Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk TeleDrive-${{ inputs.release_tag }}.apk
+          gh release upload "${{ inputs.release_tag }}" "TeleDrive-${{ inputs.release_tag }}.apk" --clobber

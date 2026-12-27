@@ -43,7 +43,7 @@ struct ContentView: View {
                     Text("File di grup Telegram tidak terhapus.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     Button("Masuk Lagi") { client.restart() }
-                        .buttonStyle(.borderedProminent)
+                        .primaryGlassButton()
                 }
                 .padding()
             case .waitPhone:
@@ -73,7 +73,7 @@ struct ContentView: View {
                             .font(.system(size: 40)).foregroundStyle(.secondary)
                         Text("TeleDrive terkunci").font(.headline)
                         Button("Buka Kunci") { unlock() }
-                            .buttonStyle(.borderedProminent)
+                            .primaryGlassButton()
                     }
                 }
             }
@@ -105,6 +105,51 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 if success { locked = false }
             }
+        }
+    }
+}
+
+
+// MARK: - Liquid Glass (iOS 26 native, fallback material lama)
+
+extension View {
+    @ViewBuilder
+    func glassCard(cornerRadius: CGFloat = 20) -> some View {
+        if #available(iOS 26, *) {
+            self.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+        } else {
+            self.background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    func glassCapsule(active: Bool) -> some View {
+        if #available(iOS 26, *) {
+            self.glassEffect(active ? .regular.tint(.accentColor).interactive()
+                                    : .regular.interactive(),
+                             in: .capsule)
+        } else {
+            self.background(active ? Color.accentColor : Color.secondary.opacity(0.14),
+                            in: Capsule())
+        }
+    }
+
+    @ViewBuilder
+    func primaryGlassButton() -> some View {
+        if #available(iOS 26, *) {
+            self.buttonStyle(.glassProminent)
+        } else {
+            self.buttonStyle(.borderedProminent)
+        }
+    }
+
+    @ViewBuilder
+    func secondaryGlassButton() -> some View {
+        if #available(iOS 26, *) {
+            self.buttonStyle(.glass)
+        } else {
+            self.buttonStyle(.bordered)
         }
     }
 }
@@ -296,12 +341,11 @@ private struct ApiSetupView: View {
                         }
                     }
                     .padding(18)
-                    .background(Color(.secondarySystemBackground),
-                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .glassCard(cornerRadius: 24)
                     Text("Sebelum lanjut, siapkan API ID & API Hash dari my.telegram.org.")
                         .font(.subheadline).multilineTextAlignment(.center)
                     Button("Hubungkan Telegram") { showWelcome = false }
-                        .buttonStyle(.borderedProminent)
+                        .primaryGlassButton()
                         .controlSize(.large)
                         .frame(maxWidth: .infinity)
                     Text("Tidak perlu daftar akun TeleDrive.")
@@ -334,7 +378,7 @@ private struct ApiSetupView: View {
                 Button("Simpan & Lanjut") {
                     client.saveApiCredentials(id: apiId, hash: apiHash)
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryGlassButton()
                 .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .disabled(apiId.isEmpty || apiHash.isEmpty)
@@ -396,7 +440,7 @@ private struct PhoneView: View {
                     busy = true
                     Task { await client.sendPhone(phone); busy = false }
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryGlassButton()
                 .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .disabled(busy || phone.count < 8)
@@ -429,7 +473,7 @@ private struct CodeView: View {
                     busy = true
                     Task { await client.sendCode(code); busy = false }
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryGlassButton()
                 .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .disabled(busy || code.isEmpty)
@@ -473,7 +517,7 @@ private struct PasswordView: View {
                     busy = true
                     Task { await client.sendPassword(password); busy = false }
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryGlassButton()
                 .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .disabled(busy || password.isEmpty)
@@ -699,9 +743,9 @@ private struct HomeView: View {
                 .disabled(selectedIds.isEmpty)
             Button("Selesai") { selecting = false; selectedIds = [] }
         }
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .background(.bar)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .glassCard(cornerRadius: 28)
+        .padding(.horizontal, 12).padding(.bottom, 6)
         .confirmationDialog("Hapus \(selectedIds.count) file dari Telegram?",
                             isPresented: $confirmBatchDelete, titleVisibility: .visible) {
             Button("Hapus", role: .destructive) {
@@ -767,7 +811,7 @@ private struct HomeView: View {
                     .multilineTextAlignment(.center)
                 if query.isEmpty {
                     Button("Upload File") { showImporter = true }
-                        .buttonStyle(.borderedProminent)
+                        .primaryGlassButton()
                 }
                 Spacer()
             }
@@ -864,8 +908,7 @@ private struct HomeView: View {
             Text(title)
                 .font(.subheadline.weight(active ? .semibold : .regular))
                 .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(active ? Color.accentColor : Color.secondary.opacity(0.14),
-                            in: Capsule())
+                .glassCapsule(active: active)
                 .foregroundStyle(active ? .white : .primary)
         }
         .buttonStyle(.plain)
@@ -926,8 +969,7 @@ private struct GridCell: View {
         }
         .frame(maxWidth: .infinity)
         .padding(12)
-        .background(Color.secondary.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .glassCard(cornerRadius: 18)
     }
 }
 
@@ -1399,7 +1441,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.2")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }
@@ -1567,7 +1609,7 @@ private struct FileDetailView: View {
                         Button("Batalkan Download", role: .destructive) {
                             Task { await client.cancelDownload(live); busy = false }
                         }
-                        .buttonStyle(.bordered)
+                        .secondaryGlassButton()
                     }
 
                     HStack(spacing: 10) {
@@ -1578,7 +1620,7 @@ private struct FileDetailView: View {
                                   systemImage: client.favorites.contains(live.id) ? "star.fill" : "star")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .secondaryGlassButton()
                         Button {
                             Task { await client.toggleKeepOffline(live) }
                         } label: {
@@ -1586,7 +1628,7 @@ private struct FileDetailView: View {
                                   systemImage: "arrow.down.circle")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .secondaryGlassButton()
                     }
 
                     if !client.folders.isEmpty {
@@ -1604,7 +1646,7 @@ private struct FileDetailView: View {
                             Label("Folder Virtual", systemImage: "folder")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .secondaryGlassButton()
                     }
 
                     if let path = client.effectivePath(for: live) {
@@ -1614,12 +1656,12 @@ private struct FileDetailView: View {
                             Label("Pratinjau", systemImage: "eye")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .secondaryGlassButton()
                         ShareLink(item: URL(fileURLWithPath: path)) {
                             Label("Bagikan / Buka di App Lain", systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .primaryGlassButton()
                     } else if live.downloadProgress == nil {
                         Button {
                             busy = true
@@ -1628,7 +1670,7 @@ private struct FileDetailView: View {
                             Label(busy ? "Mengunduh…" : "Download", systemImage: "arrow.down.circle.fill")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .primaryGlassButton()
                         .disabled(busy)
                     }
 
@@ -1641,7 +1683,7 @@ private struct FileDetailView: View {
                               systemImage: "trash")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .secondaryGlassButton()
                     .disabled(!client.canDelete(live))
                 }
                 .padding()

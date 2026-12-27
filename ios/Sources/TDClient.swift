@@ -322,7 +322,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.3.1",
+                "application_version": "0.3.2",
             ])
         } catch {
             errorText = "Gagal menyiapkan TDLib: \(error.localizedDescription) Periksa API ID/Hash lalu coba lagi."

@@ -72,3 +72,15 @@ jobs:
           cp ios/build/ipa/teledrive-unsigned.ipa "TeleDrive-${TAG}.ipa"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "TeleDrive ${TAG}" --notes "Build otomatis dari commit ${{ github.sha }}. IPA unsigned via TrollStore, APK debug langsung install." --prerelease
           gh release upload "$TAG" "TeleDrive-${TAG}.ipa" --clobber
+
+
+      - name: Publish IPA ke release versi
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -E 'MARKETING_VERSION:' ios/project.yml | head -1 | sed -E 's/.*MARKETING_VERSION:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
+          echo "Versi: $VERSION"
+          cp ios/build/ipa/teledrive-unsigned.ipa "TeleDrive-v${VERSION}.ipa"
+          gh release view "v${VERSION}" >/dev/null 2>&1 || gh release create "v${VERSION}" --title "TeleDrive v${VERSION}" --notes "Build otomatis dari commit ${{ github.sha }}. IPA unsigned via TrollStore, APK debug langsung install. API ID/Hash bawa sendiri dari my.telegram.org." || gh release view "v${VERSION}" >/dev/null
+          gh release upload "v${VERSION}" "TeleDrive-v${VERSION}.ipa" --clobber

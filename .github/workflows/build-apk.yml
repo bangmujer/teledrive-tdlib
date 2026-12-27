@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Tag release untuk upload APK (kosong = tidak upload)"
+        description: "Tag release untuk upload APK (kosong = latest)"
         required: false
         default: ""
 
@@ -34,9 +34,11 @@ jobs:
           name: teledrive-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
       - name: Upload APK ke Release
-        if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk TeleDrive-${{ inputs.release_tag }}.apk
-          gh release upload "${{ inputs.release_tag }}" "TeleDrive-${{ inputs.release_tag }}.apk" --clobber
+          TAG="${RELEASE_TAG:-latest}"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "TeleDrive-${TAG}.apk"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "TeleDrive ${TAG}" --notes "Build otomatis dari commit ${{ github.sha }}. IPA unsigned via TrollStore, APK debug langsung install." --prerelease
+          gh release upload "$TAG" "TeleDrive-${TAG}.apk" --clobber

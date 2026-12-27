@@ -42,3 +42,15 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk "TeleDrive-${TAG}.apk"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "TeleDrive ${TAG}" --notes "Build otomatis dari commit ${{ github.sha }}. IPA unsigned via TrollStore, APK debug langsung install." --prerelease
           gh release upload "$TAG" "TeleDrive-${TAG}.apk" --clobber
+
+
+      - name: Publish APK ke release versi
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -E 'versionName[[:space:]]*=' android/app/build.gradle.kts | head -1 | sed -E 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
+          echo "Versi: $VERSION"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "TeleDrive-v${VERSION}.apk"
+          gh release view "v${VERSION}" >/dev/null 2>&1 || gh release create "v${VERSION}" --title "TeleDrive v${VERSION}" --notes "Build otomatis dari commit ${{ github.sha }}. IPA unsigned via TrollStore, APK debug langsung install. API ID/Hash bawa sendiri dari my.telegram.org." || gh release view "v${VERSION}" >/dev/null
+          gh release upload "v${VERSION}" "TeleDrive-v${VERSION}.apk" --clobber

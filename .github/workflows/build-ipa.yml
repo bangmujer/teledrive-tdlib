@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Tag release untuk upload IPA (kosong = tidak upload)"
+        description: "Tag release untuk upload IPA (kosong = latest)"
         required: false
         default: ""
 
@@ -64,9 +64,11 @@ jobs:
           if-no-files-found: error
 
       - name: Upload IPA ke Release
-        if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          cp ios/build/ipa/teledrive-unsigned.ipa TeleDrive-${{ inputs.release_tag }}.ipa
-          gh release upload "${{ inputs.release_tag }}" "TeleDrive-${{ inputs.release_tag }}.ipa" --clobber
+          TAG="${RELEASE_TAG:-latest}"
+          cp ios/build/ipa/teledrive-unsigned.ipa "TeleDrive-${TAG}.ipa"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "TeleDrive ${TAG}" --notes "Build otomatis dari commit ${{ github.sha }}. IPA unsigned via TrollStore, APK debug langsung install." --prerelease
+          gh release upload "$TAG" "TeleDrive-${TAG}.ipa" --clobber

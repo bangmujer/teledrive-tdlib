@@ -423,15 +423,6 @@ private struct ApiSetupView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    if live.fileExtension == "zip", let path = client.effectivePath(for: live) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Isi Arsip").font(.headline)
-                            ForEach(zipEntries(path: path).prefix(100), id: \.self) { entry in
-                                Label(entry, systemImage: "doc").font(.caption)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
                     .padding(.top, 6)
                 }
                 Text("Jangan bagikan API Hash ke siapa pun dan jangan commit ke repo.")
@@ -1785,6 +1776,15 @@ private struct FileDetailView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    if live.fileExtension == "zip", let path = client.effectivePath(for: live) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Isi Arsip").font(.headline)
+                            ForEach(zipEntries(path: path).prefix(100), id: \.self) { entry in
+                                Label(entry, systemImage: "doc").font(.caption)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
 
                     if let progress = live.downloadProgress {
                         ProgressView(value: progress) {

@@ -20,11 +20,17 @@ struct ContentView: View {
             case .needsApiCredentials:
                 ApiSetupView()
             case .starting:
-                VStack(spacing: 16) {
-                    AppMark()
+                VStack(spacing: 18) {
+                    AppMark(size: 96)
                     ProgressView()
                     Text("Menyiapkan TDLib…").foregroundStyle(.secondary)
+                    Text("Menghubungkan ke Telegram. Biasanya hanya beberapa detik.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("Ganti API ID/Hash") { client.resetApiCredentials() }
+                        .font(.footnote.weight(.semibold))
                 }
+                .padding(24)
             case .closed:
                 VStack(spacing: 16) {
                     AppMark()
@@ -99,13 +105,22 @@ struct ContentView: View {
 }
 
 private struct AppMark: View {
+    var size: CGFloat = 84
     var body: some View {
-        Image(systemName: "folder.fill")
-            .font(.system(size: 34))
-            .foregroundStyle(.white)
-            .frame(width: 72, height: 72)
-            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .accessibilityHidden(true)
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .fill(Color(red: 0, green: 0.216, blue: 0.525))
+            Image(systemName: "cloud")
+                .font(.system(size: size * 0.62, weight: .medium))
+                .foregroundStyle(.white)
+            Image(systemName: "paperplane.fill")
+                .font(.system(size: size * 0.26, weight: .semibold))
+                .foregroundStyle(.white)
+                .offset(x: size * 0.03, y: size * 0.05)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
+        .accessibilityHidden(true)
     }
 }
 
@@ -219,18 +234,24 @@ private struct AuthScaffold<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                AppMark()
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(step).font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary).textCase(.uppercase)
-                    Text(title).font(.title2.bold())
+            VStack(spacing: 22) {
+                AppMark(size: 92)
+                    .padding(.top, 12)
+                VStack(spacing: 8) {
+                    Text(step).font(.caption.weight(.bold))
+                        .foregroundStyle(Color(red: 0, green: 0.216, blue: 0.525))
+                        .textCase(.uppercase)
+                        .tracking(1.2)
+                    Text(title).font(.title.bold())
+                        .multilineTextAlignment(.center)
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
                 content
             }
-            .frame(maxWidth: 480, alignment: .leading)
-            .padding(24)
+            .frame(maxWidth: 480)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 28)
             .frame(maxWidth: .infinity)
         }
     }
@@ -247,19 +268,36 @@ private struct ApiSetupView: View {
         if showWelcome {
             AuthScaffold(step: "Selamat datang", title: "Storage Telegram kamu, terorganisir.",
                          subtitle: "TeleDrive memakai akun Telegram kamu sendiri untuk menyimpan file. Tidak ada akun TeleDrive dan tidak ada server perantara.") {
-                VStack(alignment: .leading, spacing: 14) {
-                    Label("Akun tetap milik kamu", systemImage: "person.crop.circle.badge.checkmark")
-                        .font(.subheadline.weight(.semibold))
-                    Text("App ini terhubung langsung ke Telegram. Sesi login yang dibuat adalah sesi akun Telegram penuh di HP ini — hanya lanjutkan di perangkat yang kamu percaya, dan aktifkan verifikasi dua langkah Telegram.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Label("Kredensial tersimpan di HP", systemImage: "lock.shield")
-                        .font(.subheadline.weight(.semibold))
-                    Text("API ID, API Hash, dan sesi tersimpan aman di Keychain HP ini dengan database terenkripsi. Tidak ada server TeleDrive yang menerima kredensialmu.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                VStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "person.crop.circle.badge.checkmark")
+                                .foregroundStyle(Color(red: 0, green: 0.216, blue: 0.525))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Akun tetap milik kamu").font(.subheadline.weight(.semibold))
+                                Text("Sesi login yang dibuat adalah sesi akun Telegram penuh di HP ini — hanya lanjutkan di perangkat yang kamu percaya, dan aktifkan verifikasi dua langkah Telegram.")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        Divider()
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: "lock.shield")
+                                .foregroundStyle(Color(red: 0, green: 0.216, blue: 0.525))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Kredensial tersimpan di HP").font(.subheadline.weight(.semibold))
+                                Text("API ID, API Hash, dan sesi tersimpan aman di HP ini dengan database terenkripsi. Tidak ada server TeleDrive yang menerima kredensialmu.")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(18)
+                    .background(Color(.secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     Text("Sebelum lanjut, siapkan API ID & API Hash dari my.telegram.org.")
-                        .font(.subheadline)
+                        .font(.subheadline).multilineTextAlignment(.center)
                     Button("Hubungkan Telegram") { showWelcome = false }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
                         .frame(maxWidth: .infinity)
                     Text("Tidak perlu daftar akun TeleDrive.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -292,24 +330,31 @@ private struct ApiSetupView: View {
                     client.saveApiCredentials(id: apiId, hash: apiHash)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .disabled(apiId.isEmpty || apiHash.isEmpty)
                 HStack(spacing: 12) {
-                    PasteButton(payloadType: String.self) { strings in
-                        if let value = strings.first {
-                            apiId = value.filter { $0.isNumber }
+                    VStack(spacing: 6) {
+                        PasteButton(payloadType: String.self) { strings in
+                            if let value = strings.first {
+                                apiId = value.filter { $0.isNumber }
+                            }
                         }
+                        .labelStyle(.titleAndIcon)
+                        Text("Tempel API ID").font(.caption).foregroundStyle(.secondary)
                     }
-                    .labelStyle(.titleAndIcon)
-                    PasteButton(payloadType: String.self) { strings in
-                        if let value = strings.first {
-                            apiHash = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .frame(maxWidth: .infinity)
+                    VStack(spacing: 6) {
+                        PasteButton(payloadType: String.self) { strings in
+                            if let value = strings.first {
+                                apiHash = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
                         }
+                        .labelStyle(.titleAndIcon)
+                        Text("Tempel API Hash").font(.caption).foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Text("Tombol tempel pertama untuk API ID, kedua untuk API Hash.")
-                    .font(.footnote).foregroundStyle(.secondary)
                 DisclosureGroup("Di mana saya mendapatkan API ID & Hash?") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Buka my.telegram.org, login dengan nomor HP Telegram, masuk menu API development tools, lalu buat aplikasi untuk mendapatkan API ID dan API Hash.")
@@ -347,6 +392,7 @@ private struct PhoneView: View {
                     Task { await client.sendPhone(phone); busy = false }
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .disabled(busy || phone.count < 8)
                 Text("Penting: ini menghubungkan akun Telegram kamu. TeleDrive membuat sesi login Telegram penuh di HP ini, bukan akun khusus storage. Kamu bisa memeriksa dan mengakhiri sesi aktif lewat Pengaturan Telegram.")
@@ -379,6 +425,7 @@ private struct CodeView: View {
                     Task { await client.sendCode(code); busy = false }
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .disabled(busy || code.isEmpty)
                 Text("Kode bisa masuk ke aplikasi Telegram di perangkat lain yang sudah login, bukan selalu lewat SMS.")
@@ -422,6 +469,7 @@ private struct PasswordView: View {
                     Task { await client.sendPassword(password); busy = false }
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .frame(maxWidth: .infinity)
                 .disabled(busy || password.isEmpty)
             }

@@ -128,14 +128,22 @@ final class TDClient: ObservableObject {
             errorText = "API ID harus angka dan API Hash tidak boleh kosong."
             return
         }
-        SecureStore.set(String(value), for: "td_api_id")
-        SecureStore.set(trimmedHash, for: "td_api_hash")
+        let okId = SecureStore.set(String(value), for: "td_api_id")
+        let okHash = SecureStore.set(trimmedHash, for: "td_api_hash")
+        guard okId, okHash, hasApiCredentials else {
+            errorText = "Kredensial gagal disimpan di HP ini. Coba lagi; kalau tetap gagal, install ulang app-nya."
+            return
+        }
         errorText = nil
         stage = .starting
         start()
     }
 
     func resetApiCredentials() {
+        if clientId != 0 {
+            td_send(clientId, #"{"@type":"close"}"#)
+        }
+        started = false
         SecureStore.remove("td_api_id")
         SecureStore.remove("td_api_hash")
         stage = .needsApiCredentials
@@ -187,6 +195,21 @@ final class TDClient: ObservableObject {
         thread.name = "tdlib-receive"
         thread.start()
         receiveThread = thread
+        // Jaga-jaga updateAuthorizationState awal terlewat: tanya langsung.
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if stage == .starting,
+               let state = try? await request(["@type": "getAuthorizationState"]) {
+                handleAuthState(state)
+            }
+        }
+        // Timeout: jangan stuck di "Menyiapkan" tanpa jalan keluar.
+        Task {
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if stage == .starting {
+                errorText = "TDLib tidak merespons dalam 20 detik. Periksa koneksi internet, lalu coba lagi atau ganti API ID/Hash."
+            }
+        }
     }
 
     private func handle(_ object: TDObject) {
@@ -295,7 +318,9 @@ final class TDClient: ObservableObject {
                 "application_version": "0.3.0",
             ])
         } catch {
-            errorText = error.localizedDescription
+            errorText = "Gagal menyiapkan TDLib: \(error.localizedDescription) Periksa API ID/Hash lalu coba lagi."
+            stage = .needsApiCredentials
+            started = false
         }
     }
 

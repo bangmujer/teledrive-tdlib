@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import UIKit
 
 /// Penyimpanan kredensial di Keychain iOS.
 /// Item hanya bisa dibaca saat perangkat tidak terkunci dan tidak ikut
@@ -7,7 +8,8 @@ import Security
 enum SecureStore {
     private static let service = "com.bangmujer.teledrive"
 
-    static func set(_ value: String, for key: String) {
+    @discardableResult
+    static func set(_ value: String, for key: String) -> Bool {
         let data = Data(value.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -18,7 +20,33 @@ enum SecureStore {
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        if SecItemAdd(add as CFDictionary, nil) == errSecSuccess, get(key) == value {
+            return true
+        }
+        // Fallback: app unsigned/TrollStore bisa ditolak Keychain
+        // (errSecMissingEntitlement). Simpan di sandbox terproteksi
+        // completeUntilFirstUserAuthentication supaya login tetap jalan.
+        return fallbackSet(value, for: key)
+    }
+
+    private static func fallbackURL(_ key: String) -> URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = support.appendingPathComponent("secure", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent(key)
+    }
+
+    private static func fallbackSet(_ value: String, for key: String) -> Bool {
+        let url = fallbackURL(key)
+        do {
+            try Data(value.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return fallbackGet(key) == value
+        } catch { return false }
+    }
+
+    private static func fallbackGet(_ key: String) -> String? {
+        guard let data = try? Data(contentsOf: fallbackURL(key)) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     static func get(_ key: String) -> String? {
@@ -30,9 +58,11 @@ enum SecureStore {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+           let data = item as? Data {
+            return String(data: data, encoding: .utf8)
+        }
+        return fallbackGet(key)
     }
 
     static func remove(_ key: String) {
@@ -42,6 +72,7 @@ enum SecureStore {
             kSecAttrAccount as String: key,
         ]
         SecItemDelete(query as CFDictionary)
+        try? FileManager.default.removeItem(at: fallbackURL(key))
     }
 
     /// Kunci enkripsi database TDLib: dibuat sekali, acak 32 byte,

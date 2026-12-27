@@ -951,6 +951,54 @@ private struct HomeView: View {
     }
 }
 
+
+private struct FileThumbnail: View {
+    @EnvironmentObject private var client: TDClient
+    let file: DriveFile
+    var size: CGFloat = 42
+    @State private var image: UIImage?
+
+    private var typeColor: Color {
+        switch file.category {
+        case .image: return .green
+        case .video: return .purple
+        case .audio: return .pink
+        case .archive: return .orange
+        case .document: return .blue
+        default: return .gray
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .fill(typeColor.opacity(0.14))
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+            } else {
+                Image(systemName: file.typeIcon)
+                    .font(.system(size: size * 0.44))
+                    .foregroundStyle(typeColor)
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: file.id) {
+            if let data = file.thumbnailData, let img = UIImage(data: data) {
+                image = img
+            }
+            if file.thumbnailFileId != 0,
+               let path = await client.downloadThumbnail(fileId: file.thumbnailFileId),
+               let img = UIImage(contentsOfFile: path) {
+                image = img
+            }
+        }
+    }
+}
+
 private struct FileRow: View {
     let file: DriveFile
     var compact: Bool = false
@@ -958,12 +1006,7 @@ private struct FileRow: View {
     var isOffline: Bool = false
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: file.category.icon)
-                .font(.title3)
-                .frame(width: 42, height: 42)
-                .background(Color.secondary.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .foregroundStyle(.secondary)
+            FileThumbnail(file: file, size: 42)
             VStack(alignment: .leading, spacing: 3) {
                 Text(file.name).lineLimit(2)
                 Text("\(file.sizeText) • \(file.date.formatted(date: .abbreviated, time: .shortened)) • \(file.category.rawValue)")
@@ -996,9 +1039,7 @@ private struct GridCell: View {
     let file: DriveFile
     var body: some View {
         VStack(spacing: 8) {
-            Image(systemName: file.category.icon)
-                .font(.system(size: 32)).foregroundStyle(.secondary)
-                .frame(height: 50)
+            FileThumbnail(file: file, size: 64)
             Text(file.name).font(.caption).lineLimit(2).multilineTextAlignment(.center)
             Text(file.sizeText).font(.caption2).foregroundStyle(.secondary)
         }
@@ -1484,7 +1525,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }

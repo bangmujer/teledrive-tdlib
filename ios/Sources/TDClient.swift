@@ -355,7 +355,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.4.1",
+                "application_version": "0.4.2",
             ])
         } catch {
             if error.localizedDescription.contains("Can't lock file") {
@@ -1189,6 +1189,8 @@ final class TDClient: ObservableObject {
         var name = ""
         var mime = ""
         var fileObject: TDObject?
+        var thumbnailFileId = 0
+        var thumbnailData: Data?
 
         switch contentType {
         case "messageDocument":
@@ -1225,6 +1227,27 @@ final class TDClient: ObservableObject {
         default:
             return nil
         }
+        // Thumbnail: minithumbnail (data JPEG kecil) + file thumbnail
+        // untuk preview gambar/video langsung di daftar.
+        let media = content.obj("document") ?? content.obj("video")
+            ?? content.obj("audio") ?? content.obj("animation")
+        if let mini = media?.obj("minithumbnail"),
+           let b64 = mini["data"] as? String {
+            thumbnailData = Data(base64Encoded: b64)
+        }
+        if let thumb = media?.obj("thumbnail")?.obj("file") {
+            thumbnailFileId = thumb.int("id")
+        }
+        if contentType == "messagePhoto",
+           let photo = content.obj("photo") {
+            if let mini = photo.obj("minithumbnail"),
+               let b64 = mini["data"] as? String {
+                thumbnailData = Data(base64Encoded: b64)
+            }
+            if let smallest = photo.arr("sizes").first?.obj("photo") {
+                thumbnailFileId = smallest.int("id")
+            }
+        }
         guard let fileObject else { return nil }
         let local = fileObject.obj("local")
         let topic = message.obj("topic_id")
@@ -1242,11 +1265,32 @@ final class TDClient: ObservableObject {
             downloadProgress: nil,
             isManaged: (content.obj("caption")?.str("text") ?? "")
                 .contains("[tdrive:v1:")
-                || managedIds.contains(message.int64("id"))
+                || managedIds.contains(message.int64("id")),
+            thumbnailFileId: thumbnailFileId,
+            thumbnailData: thumbnailData
         )
     }
 
     // MARK: - Download / upload / delete
+
+    private var thumbnailCache: [Int: String] = [:]
+    func downloadThumbnail(fileId: Int) async -> String? {
+        if let cached = thumbnailCache[fileId] { return cached }
+        guard fileId != 0,
+              let response = try? await request([
+                  "@type": "downloadFile",
+                  "file_id": fileId,
+                  "priority": 16,
+                  "offset": 0,
+                  "limit": 0,
+                  "synchronous": true,
+              ]),
+              let local = response.obj("local"),
+              local.bool("is_downloading_completed") else { return nil }
+        let path = local.str("path")
+        thumbnailCache[fileId] = path
+        return path
+    }
 
     func download(_ file: DriveFile) async {
         let transferId = UUID()

@@ -41,6 +41,27 @@ struct DriveFile: Identifiable, Hashable {
     var localPath: String?
     var downloadProgress: Double?
     var isManaged: Bool = false
+    var thumbnailFileId: Int = 0
+    var thumbnailData: Data? = nil
+
+    var fileExtension: String {
+        (name as NSString).pathExtension.lowercased()
+    }
+    /// Ikon + warna menyesuaikan jenis file.
+    var typeIcon: String {
+        switch fileExtension {
+        case "zip", "rar", "7z", "tar", "gz", "xz", "bz2": return "archivebox.fill"
+        case "mp3", "m4a", "flac", "wav", "ogg", "aac": return "music.note"
+        case "mp4", "mov", "mkv", "avi", "webm": return "play.rectangle.fill"
+        case "jpg", "jpeg", "png", "gif", "webp", "heic": return "photo.fill"
+        case "pdf": return "doc.richtext.fill"
+        case "deb", "ipa", "apk", "dmg", "pkg", "exe": return "app.fill"
+        case "doc", "docx", "txt", "md", "rtf": return "doc.text.fill"
+        case "xls", "xlsx", "csv": return "tablecells.fill"
+        case "ppt", "pptx": return "rectangle.on.rectangle.fill"
+        default: return category.icon
+        }
+    }
 
     var sizeText: String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)

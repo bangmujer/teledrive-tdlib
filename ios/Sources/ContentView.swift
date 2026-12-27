@@ -79,7 +79,7 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
-        .onAppear { if appLockEnabled { locked = true } }
+        .onAppear { client.ensureStarted(); if appLockEnabled { locked = true } }
         .onChange(of: scenePhase) { phase in
             if phase == .background && appLockEnabled { locked = true }
         }
@@ -1441,7 +1441,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.2")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.3")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }

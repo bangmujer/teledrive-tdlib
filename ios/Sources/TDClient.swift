@@ -103,7 +103,7 @@ final class TDClient: ObservableObject {
     private(set) var storageChatId: Int64 = 0
     private var clientId: Int32 = 0
     private var pending: [String: CheckedContinuation<TDObject, Error>] = [:]
-    private var receiveThread: Thread?
+    private static var receiveThreadStarted = false
     private var started = false
 
     // API ID/Hash disimpan di Keychain HP ini saja, tidak pernah masuk repo.
@@ -117,6 +117,16 @@ final class TDClient: ObservableObject {
         loadPersistedTransfers()
         if hasApiCredentials {
             stage = .starting
+        }
+        // JANGAN start() di init: @StateObject bisa mengevaluasi
+        // initializer beberapa kali, instance bocor yang ikut start
+        // akan mencuri update td_receive dari instance yang tampil.
+    }
+
+    /// Dipanggil root view saat tampil; hanya instance yang benar-benar
+    /// dipakai UI yang memulai TDLib.
+    func ensureStarted() {
+        if hasApiCredentials, stage == .starting {
             start()
         }
     }
@@ -179,7 +189,17 @@ final class TDClient: ObservableObject {
         clientId = td_create_client_id()
         // td_receive tidak boleh dipanggil bersamaan dari dua thread;
         // thread penerima dibuat sekali dan dipakai ulang setelah restart.
-        guard receiveThread == nil else { return }
+        guard !Self.receiveThreadStarted else {
+            // Thread penerima global sudah jalan (restart): langsung
+            // minta status otorisasi client baru ini.
+            Task {
+                if let state = try? await request(["@type": "getAuthorizationState"]) {
+                    handleAuthState(state)
+                }
+            }
+            return
+        }
+        Self.receiveThreadStarted = true
         let thread = Thread { [weak self] in
             while true {
                 guard let raw = td_receive(1.0) else { continue }
@@ -194,7 +214,6 @@ final class TDClient: ObservableObject {
         }
         thread.name = "tdlib-receive"
         thread.start()
-        receiveThread = thread
         // Instance TDLib tidak mengirim update sebelum request pertama;
         // tanya status otorisasi langsung dan ulangi selama masih starting.
         statusText = "Client TDLib dibuat, meminta status login…"
@@ -277,7 +296,10 @@ final class TDClient: ObservableObject {
         statusText = "Status TDLib: \(state.tdType)"
         switch state.tdType {
         case "authorizationStateWaitTdlibParameters":
-            Task { await sendTdlibParameters() }
+            // Respons lama tidak boleh menimpa state yang sudah maju.
+            if stage == .starting {
+                Task { await sendTdlibParameters() }
+            }
         case "authorizationStateWaitPhoneNumber":
             stage = .waitPhone
         case "authorizationStateWaitCode":
@@ -322,7 +344,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.3.2",
+                "application_version": "0.3.3",
             ])
         } catch {
             errorText = "Gagal menyiapkan TDLib: \(error.localizedDescription) Periksa API ID/Hash lalu coba lagi."

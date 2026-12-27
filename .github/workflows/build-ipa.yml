@@ -7,10 +7,17 @@ on:
       - "ios/**"
       - ".github/workflows/build-ipa.yml"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag release untuk upload IPA (kosong = tidak upload)"
+        required: false
+        default: ""
 
 jobs:
   build-ipa:
     runs-on: macos-26
+    permissions:
+      contents: write
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -55,3 +62,11 @@ jobs:
           name: teledrive-unsigned-ipa
           path: ios/build/ipa/teledrive-unsigned.ipa
           if-no-files-found: error
+
+      - name: Upload IPA ke Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp ios/build/ipa/teledrive-unsigned.ipa TeleDrive-${{ inputs.release_tag }}.ipa
+          gh release upload "${{ inputs.release_tag }}" "TeleDrive-${{ inputs.release_tag }}.ipa" --clobber

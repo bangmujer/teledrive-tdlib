@@ -355,7 +355,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.4.0",
+                "application_version": "0.4.1",
             ])
         } catch {
             if error.localizedDescription.contains("Can't lock file") {
@@ -1118,10 +1118,18 @@ final class TDClient: ObservableObject {
     }
 
     func loadFiles() async throws {
-        statusText = "Memuat daftar file…"
+        statusText = "Menyinkronkan file dari semua topic…"
         var collected: [DriveFile] = []
+        func collect(_ messages: [TDObject]) {
+            for message in messages {
+                if let file = parseFile(message: message),
+                   !collected.contains(where: { $0.id == file.id }) {
+                    collected.append(file)
+                }
+            }
+        }
+        // History utama (General / tanpa topic).
         var fromMessageId: Int64 = 0
-        // Ambil history bertahap; berhenti saat halaman kosong / berulang.
         for _ in 0..<20 {
             let page = try await request([
                 "@type": "getChatHistory",
@@ -1133,18 +1141,46 @@ final class TDClient: ObservableObject {
             ])
             let messages = page.arr("messages")
             if messages.isEmpty { break }
-            for message in messages {
-                if let file = parseFile(message: message),
-                   !collected.contains(where: { $0.id == file.id }) {
-                    collected.append(file)
-                }
-            }
+            collect(messages)
             let lastId = messages.last?.int64("id") ?? 0
             if lastId == 0 || lastId == fromMessageId { break }
             fromMessageId = lastId
             if messages.count < 2 { break }
         }
+        // File lama tersimpan per topic: history utama tidak memuatnya,
+        // ambil tiap topic dengan getForumTopicHistory lalu gabung.
+        if !isSavedMessagesStorage {
+            for topic in topics where !topic.isGeneral {
+                var topicFrom: Int64 = 0
+                for _ in 0..<20 {
+                    guard let page = try? await request([
+                        "@type": "getForumTopicHistory",
+                        "chat_id": storageChatId,
+                        "forum_topic_id": topic.id,
+                        "from_message_id": topicFrom,
+                        "offset": 0,
+                        "limit": 100,
+                    ]) else { break }
+                    let messages = page.arr("messages")
+                    if messages.isEmpty { break }
+                    collect(messages)
+                    let lastId = messages.last?.int64("id") ?? 0
+                    if lastId == 0 || lastId == topicFrom { break }
+                    topicFrom = lastId
+                    if messages.count < 2 { break }
+                }
+            }
+        }
         files = collected.sorted { $0.date > $1.date }
+    }
+
+    /// Sinkron ulang diam-diam (auto-sync saat app aktif / berkala).
+    func syncFiles() async {
+        guard stage == .ready, storageChatId != 0, !isLoadingFiles else { return }
+        isLoadingFiles = true
+        defer { isLoadingFiles = false }
+        try? await loadFiles()
+        statusText = ""
     }
 
     private func parseFile(message: TDObject) -> DriveFile? {

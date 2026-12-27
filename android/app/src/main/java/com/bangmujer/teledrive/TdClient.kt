@@ -400,7 +400,7 @@ class TdClient(private val context: Context) {
                 systemLanguageCode = "id"
                 deviceModel = android.os.Build.MODEL ?: "Android"
                 systemVersion = android.os.Build.VERSION.RELEASE ?: ""
-                applicationVersion = "0.4.0"
+                applicationVersion = "0.4.1"
             })
         } catch (e: Exception) {
             errorText = e.message
@@ -1288,6 +1288,31 @@ class TdClient(private val context: Context) {
             val lastId = page.messages.last().id
             if (lastId == 0L || lastId == fromMessageId || page.messages.size < 2) break
             fromMessageId = lastId
+        }
+        if (!isSavedMessagesStorage) {
+            for (topic in topics.filter { !it.isGeneral }) {
+                var topicFrom = 0L
+                for (pageIndex in 0 until 20) {
+                    val page = try {
+                        send(TdApi.GetForumTopicHistory().apply {
+                            chatId = storageChatId
+                            forumTopicId = topic.id
+                            fromMessageId = topicFrom
+                            offset = 0
+                            limit = 100
+                        })
+                    } catch (e: Exception) { break }
+                    if (page !is TdApi.Messages || page.messages.isEmpty()) break
+                    for (message in page.messages) {
+                        parseFile(message)?.let { file ->
+                            if (collected.none { it.id == file.id }) collected.add(file)
+                        }
+                    }
+                    val lastId = page.messages.last().id
+                    if (lastId == 0L || lastId == topicFrom || page.messages.size < 2) break
+                    topicFrom = lastId
+                }
+            }
         }
         files.clear()
         files.addAll(collected.sortedByDescending { it.date })

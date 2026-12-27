@@ -82,6 +82,16 @@ struct ContentView: View {
         .onAppear { client.ensureStarted(); if appLockEnabled { locked = true } }
         .onChange(of: scenePhase) { phase in
             if phase == .background && appLockEnabled { locked = true }
+            if phase == .active {
+                Task { await client.syncFiles() }
+            }
+        }
+        .task {
+            // Auto-sync berkala selama app terbuka.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                await client.syncFiles()
+            }
         }
         .alert("TeleDrive", isPresented: Binding(
             get: { client.errorText != nil },
@@ -1474,7 +1484,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }

@@ -1082,16 +1082,19 @@ private struct FileRow: View {
 }
 
 private struct GridCell: View {
+    @EnvironmentObject private var client: TDClient
     let file: DriveFile
     var body: some View {
-        VStack(spacing: 8) {
-            FileThumbnail(file: file, size: 64)
-            Text(file.name).font(.caption).lineLimit(2).multilineTextAlignment(.center)
+        VStack(spacing: 6) {
+            FileThumbnail(file: file, size: 72)
+            Text(client.displayName(file))
+                .font(.caption).lineLimit(1).truncationMode(.middle)
+                .multilineTextAlignment(.center)
             Text(file.sizeText).font(.caption2).foregroundStyle(.secondary)
+                .monospacedDigit()
         }
         .frame(maxWidth: .infinity)
-        .padding(12)
-        .glassCard(cornerRadius: 18)
+        .padding(.vertical, 8)
     }
 }
 
@@ -1168,8 +1171,9 @@ private struct CategoryView: View {
                                     .foregroundStyle(.secondary)
                                 Text(item.rawValue).foregroundStyle(.primary)
                                 Spacer()
-                                Text("\(client.files.filter { $0.category == item }.count)")
-                                    .foregroundStyle(.secondary)
+                                let items = client.files.filter { $0.category == item }
+                                Text("\(items.count) · \(ByteCountFormatter.string(fromByteCount: items.reduce(0) { $0 + $1.size }, countStyle: .file))")
+                                    .foregroundStyle(.secondary).monospacedDigit()
                             }
                         }
                     }
@@ -1542,7 +1546,7 @@ private struct SettingsView: View {
                     Button {
                         Task { await client.loadStorage() }
                     } label: {
-                        Label("Periksa Ulang dari Telegram", systemImage: "stethoscope")
+                        Label("Periksa Ulang dari Telegram", systemImage: "arrow.triangle.2.circlepath")
                     }
                     ForEach(DriveCategory.allCases.filter { $0 != .all }) { item in
                         let downloaded = client.files.filter { $0.category == item && $0.isDownloaded }
@@ -1584,7 +1588,7 @@ private struct SettingsView: View {
                     Toggle("Baris Kompak", isOn: $compactRows)
                 }
                 Section("Tentang") {
-                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0")
+                    LabeledContent("Versi", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.1")
                     LabeledContent("Mesin", value: "TDLib (tanpa backend)")
                 }
             }

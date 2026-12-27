@@ -358,7 +358,7 @@ final class TDClient: ObservableObject {
                 "system_language_code": "id",
                 "device_model": UIDevice.current.model,
                 "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.5.0",
+                "application_version": "0.5.1",
             ])
         } catch {
             if error.localizedDescription.contains("Can't lock file") {

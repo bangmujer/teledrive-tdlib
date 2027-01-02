@@ -1,12 +1,29 @@
 import Foundation
 import UserNotifications
+#if os(iOS)
 import UIKit
+#endif
 import TDLibFramework
 
 /// Klien TDLib JSON langsung (tanpa backend).
 /// Semua request memakai "@extra" untuk mencocokkan respons.
 @MainActor
 final class TDClient: ObservableObject {
+    static var deviceModel: String {
+        #if os(iOS)
+        return UIDevice.current.model
+        #else
+        return "Mac"
+        #endif
+    }
+    static var systemVersion: String {
+        #if os(iOS)
+        return UIDevice.current.systemVersion
+        #else
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+        #endif
+    }
     @Published var stage: AuthStage = .needsApiCredentials
     @Published var topics: [DriveTopic] = []
     @Published var files: [DriveFile] = []
@@ -339,9 +356,11 @@ final class TDClient: ObservableObject {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let base = support.appendingPathComponent("tdlib", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+#if os(iOS)
         try? FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
             ofItemAtPath: base.path)
+#endif
         do {
             _ = try await request([
                 "@type": "setTdlibParameters",
@@ -356,9 +375,9 @@ final class TDClient: ObservableObject {
                 "api_id": apiId,
                 "api_hash": apiHash,
                 "system_language_code": "id",
-                "device_model": UIDevice.current.model,
-                "system_version": UIDevice.current.systemVersion,
-                "application_version": "0.5.1",
+                "device_model": Self.deviceModel,
+                "system_version": Self.systemVersion,
+                "application_version": "0.6.0",
             ])
         } catch {
             if error.localizedDescription.contains("Can't lock file") {

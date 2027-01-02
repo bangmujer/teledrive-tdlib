@@ -1,6 +1,5 @@
 import Foundation
 import Security
-import UIKit
 
 /// Penyimpanan kredensial di Keychain iOS.
 /// Item hanya bisa dibaca saat perangkat tidak terkunci dan tidak ikut
@@ -39,7 +38,11 @@ enum SecureStore {
     private static func fallbackSet(_ value: String, for key: String) -> Bool {
         let url = fallbackURL(key)
         do {
+            #if os(iOS)
             try Data(value.utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try Data(value.utf8).write(to: url, options: [.atomic])
+            #endif
             return fallbackGet(key) == value
         } catch { return false }
     }

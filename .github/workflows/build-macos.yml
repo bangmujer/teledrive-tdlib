@@ -36,7 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(grep -m1 'MARKETING_VERSION' macos/project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION=$(grep -m1 'MARKETING_VERSION:' macos/project.yml | sed -E 's/.*"([^"]+)".*/\1/')
           TAG="v${VERSION}"
           cp dist/TeleDrive-macOS.dmg "TeleDrive-${TAG}-macOS.dmg"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "TeleDrive ${TAG}" --notes "Build otomatis dari commit ${{ github.sha }}. IPA TrollStore, APK debug, DMG macOS native universal." || true

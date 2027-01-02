@@ -1,0 +1,46 @@
+name: Build macOS
+on:
+  push:
+    branches: [main]
+    paths: ["macos/**", "ios/Sources/Models.swift", "ios/Sources/TDClient.swift", "ios/Sources/SecureStore.swift", ".github/workflows/build-macos.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build-macos:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: cd macos && xcodegen generate
+      - name: Build universal app
+        run: |
+          xcodebuild -project macos/TeleDriveMac.xcodeproj -scheme TeleDrive -configuration Release -destination "generic/platform=macOS" -derivedDataPath macos/DerivedData CODE_SIGNING_ALLOWED=NO ARCHS="x86_64 arm64" ONLY_ACTIVE_ARCH=NO build
+      - name: Package DMG
+        run: |
+          APP=$(find macos/DerivedData -name "TeleDrive.app" -maxdepth 6 | head -1)
+          echo "APP=$APP"
+          lipo -info "$APP/Contents/MacOS/TeleDrive" || true
+          mkdir -p dist
+          hdiutil create -volname TeleDrive -srcfolder "$APP" -ov -format UDZO dist/TeleDrive-macOS.dmg
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: teledrive-macos-dmg
+          path: dist/TeleDrive-macOS.dmg
+      - name: Publish DMG ke release versi + rolling latest
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -m1 'MARKETING_VERSION' macos/project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VERSION}"
+          cp dist/TeleDrive-macOS.dmg "TeleDrive-${TAG}-macOS.dmg"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "TeleDrive ${TAG}" --notes "Build otomatis dari commit ${{ github.sha }}. IPA TrollStore, APK debug, DMG macOS native universal." || true
+          gh release upload "$TAG" "TeleDrive-${TAG}-macOS.dmg" --clobber
+          cp dist/TeleDrive-macOS.dmg TeleDrive-latest-macOS.dmg
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "TeleDrive latest" --notes "Rolling build" --prerelease || true
+          gh release upload latest TeleDrive-latest-macOS.dmg --clobber

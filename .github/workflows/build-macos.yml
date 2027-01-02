@@ -25,6 +25,13 @@ jobs:
           echo "APP=$APP"
           lipo -info "$APP/Contents/MacOS/TeleDrive" || true
           mkdir -p dist
+          mkdir -p /tmp/AppIcon.iconset
+          for s in 16 32 128 256 512; do sips -z $s $s ios/Sources/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out /tmp/AppIcon.iconset/icon_${s}x${s}.png >/dev/null; d=$((s*2)); sips -z $d $d ios/Sources/Assets.xcassets/AppIcon.appiconset/icon-1024.png --out /tmp/AppIcon.iconset/icon_${s}x${s}@2x.png >/dev/null; done
+          iconutil -c icns /tmp/AppIcon.iconset -o /tmp/AppIcon.icns
+          mkdir -p "$APP/Contents/Resources"
+          cp /tmp/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon" "$APP/Contents/Info.plist"
+          ls -lh "$APP/Contents/Resources"
           hdiutil create -volname TeleDrive -srcfolder "$APP" -ov -format UDZO dist/TeleDrive-macOS.dmg
           ls -lh dist
       - uses: actions/upload-artifact@v4
